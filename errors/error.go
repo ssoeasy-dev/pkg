@@ -1,201 +1,242 @@
-// Package errors предоставляет структурированную обработку ошибок с разделением
-// на виды (kinds), публичные и технические сообщения, а также бесшовную интеграцию
-// со стандартным пакетом errors.
+// Package errors — структурированные ошибки с безопасным по умолчанию
+// публичным сообщением и отдельной технической цепочкой для логов.
 //
-// Основные возможности:
-//   - Создание ошибок с заранее определёнными видами (ErrNotFound, ErrAlreadyExists и т.д.)
-//   - Оборачивание ошибок с добавлением контекста без потери вида
-//   - Разделение публичного сообщения (для клиента) и полного технического (для логов)
-//   - Совместимость с errors.Is, errors.As и errors.Unwrap
+// Модель:
+//   - kind   — sentinel для errors.Is (ErrNotFound и т.п.)
+//   - public — безопасное сообщение для клиента
+//   - cause  — вложенная ошибка, чьи детали видны только в Technical()
+//
+// Error() возвращает ТОЛЬКО публичную цепочку — безопасно отдавать клиенту.
+// Technical(err) возвращает полную цепочку — только для логов.
 package errors
 
 import (
+	"context"
 	"errors"
 	"fmt"
 )
 
-// Error — основная структура ошибки, оборачивающая вид и детали.
+// ── Sentinels ─────────────────────────────────────────────────────
+// 13 видов, покрывающих все реальные сценарии payments-сервиса.
+// Маппятся однозначно на gRPC, HTTP и GraphQL (см. usage).
+
+var (
+	// Валидация и состояние
+	ErrInvalidArgument    = errors.New("invalid argument")
+	ErrFailedPrecondition = errors.New("failed precondition")
+	ErrAlreadyExists      = errors.New("already exists")
+	ErrNotFound           = errors.New("not found")
+	ErrConflict           = errors.New("conflict")
+
+	// Auth
+	ErrUnauthenticated  = errors.New("unauthenticated")
+	ErrPermissionDenied = errors.New("permission denied")
+
+	// Инфраструктура
+	ErrInternal         = errors.New("internal error")
+	ErrUnavailable      = errors.New("unavailable")
+	ErrDeadlineExceeded = context.DeadlineExceeded
+	ErrCanceled         = context.Canceled
+	ErrTooManyRequests  = errors.New("too many requests")
+
+	// Fallback
+	ErrUnknown = errors.New("unknown error")
+)
+
+// knownKinds — для Kind(), чтобы узнавать sentinel в plain-цепочке.
+var knownKinds = []error{
+	ErrInvalidArgument, ErrFailedPrecondition, ErrAlreadyExists,
+	ErrNotFound, ErrConflict, ErrUnauthenticated, ErrPermissionDenied,
+	ErrInternal, ErrUnavailable, ErrDeadlineExceeded, ErrCanceled,
+	ErrTooManyRequests, ErrUnknown,
+}
+
+// ── Error ─────────────────────────────────────────────────────────
+
+// Error — структурированная ошибка пакета.
 type Error struct {
-	kind error  // ошибка вида
-	msg  string // публичное сообщение этого уровня (только если есть next)
-	next error  // следующая ошибка в цепочке (может быть *Error или любая другая)
+	kind   error
+	public string
+	cause  error
 }
 
-// Error возвращает цепочку публичных сообщений.
-// Корневая ошибка (next == nil) отдаёт только строку вида.
+// Error возвращает публичную цепочку. Безопасно отдавать клиенту.
+// Детали plain cause скрываются — их видит только Technical().
 func (e *Error) Error() string {
-	if e.next == nil {
-		return Kind(e).Error()
-	}
-	var nextErr *Error
-	if errors.As(e.next, &nextErr) {
-		// Если msg пустое, пропускаем этот уровень (используется в WithKind для обычных ошибок)
-		if e.msg == "" {
-			return nextErr.Error()
+	if e.cause == nil {
+		if e.public != "" {
+			return e.public
 		}
-		return e.msg + ": " + nextErr.Error()
+		if e.kind != nil {
+			return e.kind.Error()
+		}
+		return ErrUnknown.Error()
 	}
-	// Если next — обычная ошибка и msg пустое, возвращаем только вид
-	if e.msg == "" {
-		return Kind(e).Error()
+	// cause — *Error или содержит *Error в цепочке: показываем его public.
+	var ce *Error
+	if errors.As(e.cause, &ce) {
+		if e.public == "" {
+			return ce.Error()
+		}
+		return e.public + ": " + ce.Error()
 	}
-	return e.msg
+	// cause — plain ошибка (может содержать PII): скрываем.
+	if e.public != "" {
+		return e.public
+	}
+	if e.kind != nil {
+		return e.kind.Error()
+	}
+	return ErrUnknown.Error()
 }
 
-// Unwrap возвращает следующую ошибку в цепочке.
-func (e *Error) Unwrap() error {
-	return e.next
-}
+// Unwrap — для errors.Is/As/Unwrap.
+func (e *Error) Unwrap() error { return e.cause }
 
-// Is реализует интерфейс errors.Is для сравнения по виду.
+// Is — сравнение по kind.
 func (e *Error) Is(target error) bool {
-	return target == e.kind
+	return e.kind != nil && e.kind == target
 }
 
-// Kind возвращает вид ошибки.
-func (e *Error) Kind() error {
-	return e.kind
-}
-
-// FullError возвращает полное сообщение с техническими деталями для логирования.
-func (e *Error) FullError() string {
-	if e.next == nil {
-		if e.msg == "" {
-			return Kind(e).Error()
+// Technical возвращает полную цепочку с деталями plain cause. ТОЛЬКО для логов.
+func (e *Error) Technical() string {
+	if e.cause == nil {
+		if e.public != "" {
+			return e.public
 		}
-		return e.msg
-	}
-	var nextErr *Error
-	if errors.As(e.next, &nextErr) {
-		if e.msg == "" {
-			return nextErr.FullError()
+		if e.kind != nil {
+			return e.kind.Error()
 		}
-		return e.msg + ": " + nextErr.FullError()
+		return ErrUnknown.Error()
 	}
-	// next — обычная ошибка
-	if e.msg == "" {
-		return e.next.Error()
+	var ce *Error
+	if errors.As(e.cause, &ce) {
+		if e.public == "" {
+			return ce.Technical()
+		}
+		return e.public + ": " + ce.Technical()
 	}
-	return e.msg + ": " + e.next.Error()
+	if e.public == "" {
+		return e.cause.Error()
+	}
+	return e.public + ": " + e.cause.Error()
 }
 
-// New создаёт корневую ошибку с указанным видом.
-// Параметры:
-//   - kind: ошибка вида.
-//   - msg: Сообщение. Считается техническим и будет видно только в FullError().
-func New(kind error, msg string) error {
-	return &Error{
-		kind: kind,
-		msg:  msg,
-	}
+// ── Constructors ──────────────────────────────────────────────────
+
+// New создаёт leaf-ошибку: kind + публичное сообщение.
+// public уйдёт клиенту — не кладите туда PII и %v от внутренних ошибок.
+func New(kind error, public string) error {
+	return &Error{kind: kind, public: public}
 }
 
-// Newf – форматированный вариант New.
+// Newf — форматированный New.
 func Newf(kind error, format string, args ...any) error {
 	return New(kind, fmt.Sprintf(format, args...))
 }
 
-// Wrap оборачивает любую ошибку, добавляя новый уровень публичного сообщения.
-func Wrap(err error, msg string) error {
+// NewCause создаёт leaf с kind, публичным сообщением и причиной.
+// Детали cause видны только через Technical().
+func NewCause(kind error, cause error, public string) error {
+	return &Error{kind: kind, public: public, cause: cause}
+}
+
+// NewCausef — форматированный NewCause.
+func NewCausef(kind error, cause error, format string, args ...any) error {
+	return NewCause(kind, cause, fmt.Sprintf(format, args...))
+}
+
+// Wrap добавляет публичный контекст к ошибке. kind наследуется через цепочку.
+func Wrap(err error, public string) error {
 	if err == nil {
 		return nil
 	}
-
-	return &Error{
-		msg:  msg,
-		next: err,
-	}
+	return &Error{public: public, cause: err}
 }
 
-// Wrapf – форматированный вариант Wrap.
+// Wrapf — форматированный Wrap.
 func Wrapf(err error, format string, args ...any) error {
 	return Wrap(err, fmt.Sprintf(format, args...))
 }
 
-// WithKind возвращает ошибку с изменённым видом, сохраняя цепочку.
+// WrapKind добавляет контекст и переопределяет kind.
+func WrapKind(kind, err error, public string) error {
+	if err == nil {
+		return nil
+	}
+	return &Error{kind: kind, public: public, cause: err}
+}
+
+// WithKind возвращает ошибку с переопределённым kind, сохраняя cause и
+// публичную цепочку. Если err == nil, возвращает nil.
 func WithKind(err error, kind error) error {
 	if err == nil {
 		return nil
 	}
-	var e *Error
-	if errors.As(err, &e) {
-		return &Error{
-			kind: kind,
-			msg:  e.msg,
-			next: e.next,
-		}
-	}
-	// Для обычной ошибки: задаём kind, оставляем msg пустым,
-	// чтобы вид не влиял на техническое сообщение (FullError).
-	return &Error{
-		kind: kind,
-		msg:  "",
-		next: err,
-	}
+	return &Error{kind: kind, cause: err}
 }
 
-// NewWrap создаёт обёрнутую ошибку за один вызов.
-// Устанавливает явный вид kind и оборачивает причину cause с публичным сообщением msg.
-func NewWrap(kind error, cause error, msg string) error {
-	return &Error{
-		kind: kind,
-		msg:  msg,
-		next: cause,
-	}
-}
+// ── Extractors ────────────────────────────────────────────────────
 
-// NewWrapf – форматированный вариант NewWrap.
-func NewWrapf(kind error, cause error, format string, args ...any) error {
-	return &Error{
-		kind: kind,
-		msg:  fmt.Sprintf(format, args...),
-		next: cause,
-	}
-}
-
-// Kind извлекает вид ошибки. Если ошибка не создана через этот пакет, возвращает ErrUnknown.
+// Kind возвращает первый установленный kind в цепочке.
+// Работает для:
+//   - New / NewCause / WrapKind / WithKind (явный kind)
+//   - Wrap(sentinel, ...)               (находит sentinel через errors.Is)
+//   - Wrap(Wrap(New(...), ...), ...)    (обходит цепочку *Error)
+//   - fmt.Errorf("...: %w", *Error)     (находит *Error внутри)
 func Kind(err error) error {
-	var e *Error
-	if errors.As(err, &e) {
-		if e.kind == nil && e.next != nil {
-			return Kind(e.next)
+	for err != nil {
+		var e *Error
+		if errors.As(err, &e) {
+			if e.kind != nil {
+				return e.kind
+			}
+			if e.cause == err {
+				break // защита от self-reference
+			}
+			err = e.cause
+			continue
 		}
-		if e.kind != nil {
-			return e.kind
+		// Не *Error — возможно, plain sentinel или fmt.Errorf-обёртка.
+		for _, k := range knownKinds {
+			if errors.Is(err, k) {
+				return k
+			}
 		}
+		break
 	}
 	return ErrUnknown
 }
 
-// Is проверяет, соответствует ли ошибка целевому виду.
-// Аналог errors.Is из стандартной библиотеки.
-func Is(err error, target error) bool {
-	return errors.Is(err, target)
-}
-
-// As находит первую ошибку в цепочке, соответствующую типу target.
-// Аналог errors.As из стандартной библиотеки.
-func As(err error, target any) bool {
-	return errors.As(err, target)
-}
-
-// Unwrap возвращает следующую ошибку в цепочке.
-// Работает как с ошибками пакета, так и с обычными.
-func Unwrap(err error) error {
-	if e, ok := err.(*Error); ok {
-		return e.Unwrap()
-	}
-	return errors.Unwrap(err)
-}
-
-// FullError возвращает полную строку ошибки с техническими деталями.
-// Используйте только для логирования.
-func FullError(err error) string {
+// Public возвращает безопасное сообщение для клиента.
+// Для plain-ошибок возвращает generic ErrInternal.Error().
+func Public(err error) string {
 	if err == nil {
 		return ""
 	}
-	if e, ok := err.(*Error); ok {
-		return e.FullError()
+	var e *Error
+	if errors.As(err, &e) {
+		return e.Error()
+	}
+	return ErrInternal.Error()
+}
+
+// Technical возвращает полную техническую строку для логов.
+// Для plain-ошибок возвращает err.Error() как есть.
+func Technical(err error) string {
+	if err == nil {
+		return ""
+	}
+	var e *Error
+	if errors.As(err, &e) {
+		return e.Technical()
 	}
 	return err.Error()
 }
+
+// ── Re-exports ────────────────────────────────────────────────────
+// Удобно: errors.Is(err, errors.ErrNotFound) без импорта stdlib.
+
+func Is(err, target error) bool     { return errors.Is(err, target) }
+func As(err error, target any) bool { return errors.As(err, target) }
+func Unwrap(err error) error        { return errors.Unwrap(err) }

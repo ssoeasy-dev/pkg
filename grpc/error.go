@@ -3,8 +3,9 @@ package grpc
 import (
 	"context"
 
-	"github.com/ssoeasy-dev/pkg/errors"
-	"github.com/ssoeasy-dev/pkg/logger"
+	"github.com/ssoeasy-dev/pkg/errors/v2"
+	"github.com/ssoeasy-dev/pkg/logger/v2"
+
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -13,14 +14,13 @@ func errorHandler(ctx context.Context, log logger.Logger, err error) error {
 	if err == nil {
 		return nil
 	}
-	
-	log.Error(ctx, errors.FullError(err), nil)
-	
+	log.Error(ctx, errors.Technical(err), nil)
+
 	if IsGRPCStatus(err) {
 		return err
 	}
 	code := mapKindToGRPCCode(errors.Kind(err))
-	
+
 	return status.Error(code, err.Error())
 }
 
@@ -38,37 +38,29 @@ func mapKindToGRPCCode(kind error) codes.Code {
 		return codes.Canceled
 	case errors.ErrUnknown:
 		return codes.Unknown
-	case errors.ErrInvalidArgument, errors.ErrNotAcceptable, errors.ErrUnprocessableEntity, errors.ErrURITooLong, errors.ErrUnsupportedMediaType, errors.ErrRequestHeaderFieldsTooLarge:
+	case errors.ErrInvalidArgument:
 		return codes.InvalidArgument
-	case errors.ErrDeadlineExceeded, errors.ErrRequestTimeout, errors.ErrGatewayTimeout:
+	case errors.ErrDeadlineExceeded:
 		return codes.DeadlineExceeded
-	case errors.ErrNotFound, errors.ErrGone:
+	case errors.ErrNotFound:
 		return codes.NotFound
 	case errors.ErrAlreadyExists:
 		return codes.AlreadyExists
-	case errors.ErrPermissionDenied, errors.ErrPaymentRequired, errors.ErrUnavailableForLegalReasons:
+	case errors.ErrPermissionDenied:
 		return codes.PermissionDenied
-	case errors.ErrResourceExhausted, errors.ErrPayloadTooLarge, errors.ErrTooManyRequests, errors.ErrInsufficientStorage:
-		return codes.ResourceExhausted
-	case errors.ErrFailedPrecondition, errors.ErrExpectationFailed, errors.ErrLocked, errors.ErrFailedDependency, errors.ErrPreconditionRequired:
-		return codes.FailedPrecondition
-	case errors.ErrAborted, errors.ErrConflict:
-		return codes.Aborted
-	case errors.ErrUnimplemented, errors.ErrMethodNotAllowed, errors.ErrUpgradeRequired, errors.ErrHTTPVersionNotSupported, errors.ErrNotExtended:
-		return codes.Unimplemented
-	case errors.ErrInternal, errors.ErrVariantAlsoNegotiates, errors.ErrLoopDetected:
-		return codes.Internal
-	case errors.ErrUnavailable, errors.ErrTooEarly, errors.ErrBadGateway:
+	case errors.ErrUnavailable:
 		return codes.Unavailable
-	case errors.ErrDataLoss:
-		return codes.DataLoss
-	case errors.ErrUnauthenticated, errors.ErrNetworkAuthenticationRequired:
+	case errors.ErrFailedPrecondition:
+		return codes.FailedPrecondition
+	case errors.ErrConflict:
+		return codes.Aborted
+	case errors.ErrInternal:
+		return codes.Internal
+	case errors.ErrUnauthenticated:
 		return codes.Unauthenticated
-	case errors.ErrRangeNotSatisfiable:
-		return codes.OutOfRange
+	case errors.ErrTooManyRequests:
+		return codes.ResourceExhausted
 	default:
 		return codes.Internal
 	}
 }
-
-

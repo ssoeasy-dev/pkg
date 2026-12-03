@@ -4,9 +4,9 @@ import (
 	"context"
 	"testing"
 
-	"github.com/ssoeasy-dev/pkg/errors"
+	"github.com/ssoeasy-dev/pkg/errors/v2"
 	pkggrpc "github.com/ssoeasy-dev/pkg/grpc"
-	"github.com/ssoeasy-dev/pkg/logger"
+	"github.com/ssoeasy-dev/pkg/logger/v2"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,7 +19,7 @@ import (
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 func testLogger() logger.Logger {
-	return logger.NewLogger(logger.EnvironmentTest, "test")
+	return logger.NewLogger(logger.Test, "test")
 }
 
 // captureCtxHandler stores the context passed by the interceptor.

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"net"
 
-	"github.com/ssoeasy-dev/pkg/logger"
+	"github.com/ssoeasy-dev/pkg/logger/v2"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/reflection"

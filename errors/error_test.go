@@ -6,326 +6,289 @@ import (
 	"testing"
 )
 
-// Вспомогательные sentinel-ошибки для тестов.
-var (
-	errTestKind  = stderrors.New("test kind")
-	errOtherKind = stderrors.New("other kind")
-)
+// ── Sentinels ────────────────────────────────────────────────────
 
-// TestNew проверяет создание корневой ошибки через New.
-func TestNew(t *testing.T) {
-	msg := "technical details"
-	err := New(errTestKind, msg)
-
-	// Error() должен вернуть только строку вида.
-	if got := err.Error(); got != errTestKind.Error() {
-		t.Errorf("Error() = %q, want %q", got, errTestKind.Error())
+func TestSentinels_AllDistinct(t *testing.T) {
+	all := []error{
+		ErrInvalidArgument, ErrFailedPrecondition, ErrAlreadyExists,
+		ErrNotFound, ErrConflict, ErrUnauthenticated, ErrPermissionDenied,
+		ErrInternal, ErrUnavailable, ErrDeadlineExceeded, ErrCanceled,
+		ErrTooManyRequests, ErrUnknown,
 	}
-
-	// FullError() должен вернуть техническое сообщение.
-	if got := FullError(err); got != msg {
-		t.Errorf("FullError() = %q, want %q", got, msg)
+	if len(all) != 13 {
+		t.Fatalf("expected 13 sentinels, got %d", len(all))
 	}
-
-	// Kind должен быть равен переданному sentinel.
-	if got := Kind(err); got != errTestKind {
-		t.Errorf("Kind() = %v, want %v", got, errTestKind)
-	}
-}
-
-// TestNewf проверяет форматированное создание корневой ошибки.
-func TestNewf(t *testing.T) {
-	err := Newf(errTestKind, "user %d not found", 42)
-	wantFull := "user 42 not found"
-
-	if FullError(err) != wantFull {
-		t.Errorf("FullError() = %q, want %q", FullError(err), wantFull)
-	}
-	if err.Error() != errTestKind.Error() {
-		t.Errorf("Error() = %q, want %q", err.Error(), errTestKind.Error())
-	}
-}
-
-// TestWrap проверяет оборачивание обычной ошибки с добавлением публичного сообщения.
-func TestWrap(t *testing.T) {
-	cause := stderrors.New("connection refused")
-	wrapped := Wrap(cause, "failed to fetch user")
-
-	// Error() показывает только публичное сообщение (без причины).
-	wantPublic := "failed to fetch user"
-	if got := wrapped.Error(); got != wantPublic {
-		t.Errorf("Error() = %q, want %q", got, wantPublic)
-	}
-
-	// FullError() включает техническую причину.
-	wantFull := "failed to fetch user: connection refused"
-	if got := FullError(wrapped); got != wantFull {
-		t.Errorf("FullError() = %q, want %q", got, wantFull)
-	}
-
-	// Kind обёрнутой ошибки должен быть ErrUnknown, так как причина не является *Error.
-	if got := Kind(wrapped); got != ErrUnknown {
-		t.Errorf("Kind() = %v, want %v", got, ErrUnknown)
-	}
-
-	// Unwrap возвращает исходную причину.
-	if got := Unwrap(wrapped); got != cause {
-		t.Errorf("Unwrap() = %v, want %v", got, cause)
-	}
-}
-
-// TestWrap_Nil проверяет, что Wrap(nil, ...) возвращает nil.
-func TestWrap_Nil(t *testing.T) {
-	if err := Wrap(nil, "msg"); err != nil {
-		t.Errorf("Wrap(nil) should return nil, got %v", err)
-	}
-}
-
-// TestWrapf проверяет форматированное оборачивание.
-func TestWrapf(t *testing.T) {
-	cause := stderrors.New("timeout")
-	wrapped := Wrapf(cause, "request to %s failed", "api.example.com")
-
-	wantPublic := "request to api.example.com failed"
-	if got := wrapped.Error(); got != wantPublic {
-		t.Errorf("Error() = %q, want %q", got, wantPublic)
-	}
-}
-
-// TestNewWrap проверяет создание ошибки с явным видом и причиной.
-func TestNewWrap(t *testing.T) {
-	cause := stderrors.New("db error")
-	err := NewWrap(errTestKind, cause, "user creation failed")
-
-	// Публичное сообщение.
-	if got := err.Error(); got != "user creation failed" {
-		t.Errorf("Error() = %q, want %q", got, "user creation failed")
-	}
-
-	// Полная ошибка включает причину.
-	wantFull := "user creation failed: db error"
-	if got := FullError(err); got != wantFull {
-		t.Errorf("FullError() = %q, want %q", got, wantFull)
-	}
-
-	// Kind должен быть установлен явно.
-	if got := Kind(err); got != errTestKind {
-		t.Errorf("Kind() = %v, want %v", got, errTestKind)
-	}
-
-	// Is должен соответствовать виду.
-	if !Is(err, errTestKind) {
-		t.Error("Is(err, errTestKind) should be true")
-	}
-}
-
-// TestNewWrapf проверяет форматированный NewWrap.
-func TestNewWrapf(t *testing.T) {
-	cause := stderrors.New("not found")
-	err := NewWrapf(errTestKind, cause, "item %d missing", 123)
-
-	wantPublic := "item 123 missing"
-	if got := err.Error(); got != wantPublic {
-		t.Errorf("Error() = %q, want %q", got, wantPublic)
-	}
-	if !Is(err, errTestKind) {
-		t.Error("Is(err, errTestKind) should be true")
-	}
-}
-
-// TestWithKind проверяет изменение вида ошибки.
-func TestWithKind(t *testing.T) {
-	t.Run("on *Error", func(t *testing.T) {
-		original := New(errTestKind, "original msg")
-		modified := WithKind(original, errOtherKind)
-
-		if Kind(modified) != errOtherKind {
-			t.Errorf("Kind not changed, got %v", Kind(modified))
+	for i, a := range all {
+		for j, b := range all {
+			if i != j && stderrors.Is(a, b) {
+				t.Errorf("sentinels %d and %d should be distinct", i, j)
+			}
 		}
-		// Публичное сообщение теперь содержит строку нового вида.
-		if modified.Error() != errOtherKind.Error() {
-			t.Errorf("Error() = %q, want %q", modified.Error(), errOtherKind.Error())
-		}
-		// FullError сохраняет исходное техническое сообщение.
-		if FullError(modified) != "original msg" {
-			t.Errorf("FullError() = %q, want %q", FullError(modified), "original msg")
-		}
-	})
-
-	t.Run("on plain error", func(t *testing.T) {
-		plain := stderrors.New("plain error")
-		modified := WithKind(plain, errTestKind)
-
-		if Kind(modified) != errTestKind {
-			t.Errorf("Kind not set, got %v", Kind(modified))
-		}
-		if modified.Error() != errTestKind.Error() {
-			t.Errorf("Error() = %q, want %q", modified.Error(), errTestKind.Error())
-		}
-		if FullError(modified) != "plain error" {
-			t.Errorf("FullError() = %q, want %q", FullError(modified), "plain error")
-		}
-	})
+	}
 }
 
-// TestKind проверяет извлечение вида из различных ошибок.
+// ── Kind ─────────────────────────────────────────────────────────
+
 func TestKind(t *testing.T) {
-	t.Run("root *Error", func(t *testing.T) {
-		err := New(errTestKind, "msg")
-		if Kind(err) != errTestKind {
-			t.Errorf("expected %v, got %v", errTestKind, Kind(err))
-		}
-	})
+	cases := []struct {
+		name string
+		err  error
+		want error
+	}{
+		{"leaf with public", New(ErrNotFound, "x"), ErrNotFound},
+		{"leaf without public", New(ErrInternal, ""), ErrInternal},
+		{"leaf with nil kind", New(nil, "x"), ErrUnknown},
+		{"newcause", NewCause(ErrAlreadyExists, stderrors.New("db"), "x"), ErrAlreadyExists},
+		{"newcause nil cause", NewCause(ErrAlreadyExists, nil, "x"), ErrAlreadyExists},
 
-	t.Run("wrapped *Error", func(t *testing.T) {
-		root := New(errTestKind, "msg")
-		wrapped := Wrap(root, "outer")
-		if Kind(wrapped) != errTestKind {
-			t.Errorf("expected %v, got %v", errTestKind, Kind(wrapped))
-		}
-	})
+		{"wrap of leaf", Wrap(New(ErrUnavailable, "x"), "ctx"), ErrUnavailable},
+		{"double wrap", Wrap(Wrap(New(ErrConflict, "x"), "a"), "b"), ErrConflict},
+		{"wrapkind", WrapKind(ErrPermissionDenied, New(ErrInternal, "x"), "ctx"), ErrPermissionDenied},
+		{"wrapkind overrides kind", WrapKind(ErrPermissionDenied, New(ErrInternal, "x"), "ctx"), ErrPermissionDenied},
 
-	t.Run("plain error", func(t *testing.T) {
-		plain := stderrors.New("plain")
-		if Kind(plain) != ErrUnknown {
-			t.Errorf("expected ErrUnknown, got %v", Kind(plain))
-		}
-	})
+		{"wrap sentinel", Wrap(ErrInvalidArgument, "x"), ErrInvalidArgument},
+		{"double wrap sentinel", Wrap(Wrap(ErrNotFound, "a"), "b"), ErrNotFound},
+		{"wrapkind of sentinel", WrapKind(ErrConflict, ErrNotFound, "x"), ErrConflict},
 
-	t.Run("nil", func(t *testing.T) {
-		if Kind(nil) != ErrUnknown {
-			t.Errorf("expected ErrUnknown, got %v", Kind(nil))
-		}
-	})
-}
+		{"withkind", WithKind(New(ErrInternal, "x"), ErrInvalidArgument), ErrInvalidArgument},
+		{"withkind of sentinel", WithKind(ErrNotFound, ErrConflict), ErrConflict},
 
-// TestIs проверяет работу Is с видами ошибок.
-func TestIs(t *testing.T) {
-	err := New(errTestKind, "msg")
-	if !Is(err, errTestKind) {
-		t.Error("Is should be true")
+		{"fmt wrap of *Error", fmt.Errorf("x: %w", New(ErrCanceled, "y")), ErrCanceled},
+		{"fmt wrap of sentinel", fmt.Errorf("x: %w", ErrUnauthenticated), ErrUnauthenticated},
+		{"double fmt wrap", fmt.Errorf("a: %w", fmt.Errorf("b: %w", ErrDeadlineExceeded)), ErrDeadlineExceeded},
+		{"wrap of fmt-wrapped *Error", Wrap(fmt.Errorf("ctx: %w", New(ErrTooManyRequests, "y")), "z"), ErrTooManyRequests},
+
+		{"plain stdlib", stderrors.New("x"), ErrUnknown},
+		{"nil", nil, ErrUnknown},
+		{"empty *Error", &Error{}, ErrUnknown},
 	}
-	if Is(err, errOtherKind) {
-		t.Error("Is should be false")
-	}
-}
-
-// TestAs проверяет извлечение *Error через As.
-func TestAs(t *testing.T) {
-	err := New(errTestKind, "msg")
-	var e *Error
-	if !As(err, &e) {
-		t.Error("As should succeed")
-	}
-	if e.Kind() != errTestKind {
-		t.Errorf("extracted kind = %v, want %v", e.Kind(), errTestKind)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := Kind(c.err); got != c.want {
+				t.Errorf("Kind() = %v, want %v", got, c.want)
+			}
+		})
 	}
 }
 
-// TestUnwrap проверяет разворачивание цепочки ошибок.
-func TestUnwrap(t *testing.T) {
-	root := New(errTestKind, "root")
-	outer := Wrap(root, "outer")
-	outermost := Wrap(outer, "outermost")
+// ── Error() — public chain ───────────────────────────────────────
 
-	unwrapped := Unwrap(outermost)
-	if unwrapped != outer {
-		t.Errorf("Unwrap(outermost) should return outer")
+func TestError_PublicChain(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"leaf with public", New(ErrNotFound, "user not found"), "user not found"},
+		{"leaf empty public falls back to kind", New(ErrInternal, ""), "internal error"},
+		{"leaf nil kind empty public", New(nil, ""), "unknown error"},
+		{"wrap adds context", Wrap(New(ErrNotFound, "not found"), "get user"), "get user: not found"},
+		{"wrap with empty public passes through", Wrap(New(ErrNotFound, "not found"), ""), "not found"},
+		{"wrapkind adds public", WrapKind(ErrConflict, New(ErrNotFound, "nf"), "conflict!"), "conflict!: nf"},
+		{"nested wrap", Wrap(Wrap(New(ErrCanceled, "c"), "a"), "b"), "b: a: c"},
 	}
-	unwrapped = Unwrap(unwrapped)
-	if unwrapped != root {
-		t.Errorf("second Unwrap should return root")
-	}
-	unwrapped = Unwrap(unwrapped)
-	if unwrapped != nil {
-		t.Errorf("third Unwrap should return nil")
-	}
-}
-
-// TestFullError проверяет получение полного сообщения для разных типов ошибок.
-func TestFullError(t *testing.T) {
-	t.Run("plain error", func(t *testing.T) {
-		plain := stderrors.New("boom")
-		if FullError(plain) != "boom" {
-			t.Errorf("FullError(plain) = %q, want %q", FullError(plain), "boom")
-		}
-	})
-
-	t.Run("nil", func(t *testing.T) {
-		// FullError(nil) возвращает пустую строку для безопасного логирования.
-		if got := FullError(nil); got != "" {
-			t.Errorf("FullError(nil) = %q, want empty string", got)
-		}
-	
-	})
-}
-
-// TestError_Chain_PublicMessages проверяет цепочку публичных сообщений.
-func TestError_Chain_PublicMessages(t *testing.T) {
-	root := New(errTestKind, "technical root cause")
-	level1 := Wrap(root, "failed to process request")
-	level2 := Wrap(level1, "user service unavailable")
-
-	// Ожидаемая публичная цепочка: "user service unavailable: failed to process request: test kind"
-	want := "user service unavailable: failed to process request: " + errTestKind.Error()
-	if got := level2.Error(); got != want {
-		t.Errorf("Error() chain = %q, want %q", got, want)
-	}
-
-	// Полная ошибка включает техническую причину.
-	wantFull := "user service unavailable: failed to process request: technical root cause"
-	if got := FullError(level2); got != wantFull {
-		t.Errorf("FullError() chain = %q, want %q", got, wantFull)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := c.err.Error(); got != c.want {
+				t.Errorf("Error() = %q, want %q", got, c.want)
+			}
+		})
 	}
 }
 
-// TestError_Chain_PlainCause проверяет цепочку, где причина — обычная ошибка.
-func TestError_Chain_PlainCause(t *testing.T) {
-	cause := stderrors.New("sql: connection closed")
-	wrapped := Wrap(cause, "database query failed")
-
-	// Публичное сообщение останавливается на обычной ошибке.
-	want := "database query failed"
-	if got := wrapped.Error(); got != want {
+func TestErrorHidesPlainCause(t *testing.T) {
+	err := NewCause(ErrInternal, stderrors.New("db: connection refused user=admin"),
+		"failed to persist credential")
+	if got, want := err.Error(), "failed to persist credential"; got != want {
 		t.Errorf("Error() = %q, want %q", got, want)
 	}
+}
 
-	// FullError включает текст обычной ошибки.
-	wantFull := "database query failed: sql: connection closed"
-	if got := FullError(wrapped); got != wantFull {
-		t.Errorf("FullError() = %q, want %q", got, wantFull)
+func TestErrorShowsStructuredCause(t *testing.T) {
+	inner := New(ErrNotFound, "credential not found")
+	outer := Wrap(inner, "create credential")
+	if got, want := outer.Error(), "create credential: credential not found"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
 	}
 }
 
-// Примеры использования функций (также используются в тестах как Example-функции).
+// ── Technical() — full chain ─────────────────────────────────────
 
-func ExampleNew() {
-	err := New(ErrNotFound, "user with id 42 not found in database")
-	fmt.Println(err.Error())
-	fmt.Println(FullError(err))
-	// Output:
-	// not found
-	// user with id 42 not found in database
+func TestTechnical(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"leaf", New(ErrNotFound, "x"), "x"},
+		{"leaf empty public", New(ErrInternal, ""), "internal error"},
+		{"nil", nil, ""},
+		{"plain", stderrors.New("plain"), "plain"},
+		{"cause", NewCause(ErrInternal, stderrors.New("db"), "x"), "x: db"},
+		{"wrap", Wrap(New(ErrNotFound, "inner"), "outer"), "outer: inner"},
+		{"nested", Wrap(NewCause(ErrInternal, stderrors.New("db"), "x"), "handler"), "handler: x: db"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := Technical(c.err); got != c.want {
+				t.Errorf("Technical() = %q, want %q", got, c.want)
+			}
+		})
+	}
 }
 
-func ExampleWrap() {
-	cause := stderrors.New("connection refused")
-	err := Wrap(cause, "failed to fetch user")
-	fmt.Println(err.Error())
-	fmt.Println(FullError(err))
-	// Output:
-	// failed to fetch user
-	// failed to fetch user: connection refused
+func TestTechnicalIncludesPlainCause(t *testing.T) {
+	err := NewCause(ErrInternal, stderrors.New("db: connection refused"),
+		"failed to persist credential")
+	if got, want := Technical(err), "failed to persist credential: db: connection refused"; got != want {
+		t.Errorf("Technical() = %q, want %q", got, want)
+	}
 }
 
-func ExampleNewWrap() {
-	cause := stderrors.New("duplicate key value violates unique constraint")
-	err := NewWrap(ErrConflict, cause, "user already exists")
-	fmt.Println(err.Error())
-	fmt.Println(FullError(err))
-	fmt.Println(Is(err, ErrConflict))
-	// Output:
-	// user already exists
-	// user already exists: duplicate key value violates unique constraint
-	// true
+// ── Public() ────────────────────────────────────────────────────
+
+func TestPublic(t *testing.T) {
+	if got := Public(nil); got != "" {
+		t.Errorf("Public(nil) = %q, want empty", got)
+	}
+	if got := Public(stderrors.New("db: secret")); got != ErrInternal.Error() {
+		t.Errorf("Public(plain) = %q, want %q", got, ErrInternal.Error())
+	}
+	if got := Public(New(ErrNotFound, "user not found")); got != "user not found" {
+		t.Errorf("Public(*Error) = %q, want %q", got, "user not found")
+	}
+	if got := Public(NewCause(ErrInternal, stderrors.New("secret"), "safe")); got != "safe" {
+		t.Errorf("Public() = %q, want %q", got, "safe")
+	}
+}
+
+// ── Is / Unwrap / As ────────────────────────────────────────────
+
+func TestIs(t *testing.T) {
+	err := Wrap(Wrap(New(ErrNotFound, "x"), "a"), "b")
+	if !Is(err, ErrNotFound) {
+		t.Error("Is should find ErrNotFound through chain")
+	}
+	if Is(err, ErrInternal) {
+		t.Error("Is should not find ErrInternal")
+	}
+	if Is(nil, ErrNotFound) {
+		t.Error("Is(nil, ...) must be false")
+	}
+	if Is(err, nil) {
+		t.Error("Is(err, nil) must be false for non-nil err")
+	}
+}
+
+func TestIs_Sentinel(t *testing.T) {
+	if !Is(ErrNotFound, ErrNotFound) {
+		t.Error("sentinel should be Is itself")
+	}
+	if Is(ErrNotFound, ErrInternal) {
+		t.Error("different sentinels must not match")
+	}
+}
+
+func TestIs_WithKind(t *testing.T) {
+	err := WithKind(New(ErrInternal, "x"), ErrInvalidArgument)
+	if !Is(err, ErrInvalidArgument) {
+		t.Error("Is should find WithKind override")
+	}
+	if Is(err, ErrInternal) {
+		t.Error("Is should not find overridden kind")
+	}
+}
+
+func TestUnwrap(t *testing.T) {
+	inner := New(ErrNotFound, "x")
+	outer := Wrap(inner, "y")
+	if Unwrap(outer) != inner {
+		t.Error("Unwrap should return direct cause")
+	}
+	if Unwrap(inner) != nil {
+		t.Error("Unwrap of leaf should be nil")
+	}
+	if Unwrap(nil) != nil {
+		t.Error("Unwrap(nil) should be nil")
+	}
+}
+
+func TestAs(t *testing.T) {
+	inner := NewCause(ErrInternal, stderrors.New("db"), "x")
+	outer := Wrap(fmt.Errorf("ctx: %w", inner), "handler")
+
+	var target *Error
+	if !As(outer, &target) {
+		t.Fatal("As should find *Error in chain")
+	}
+	if target.kind != ErrInternal {
+		t.Errorf("found kind = %v, want %v", target.kind, ErrInternal)
+	}
+}
+
+// ── Constructors ────────────────────────────────────────────────
+
+func TestNewf(t *testing.T) {
+	err := Newf(ErrNotFound, "user %d not found", 42)
+	if err.Error() != "user 42 not found" {
+		t.Errorf("Error() = %q", err.Error())
+	}
+	if Kind(err) != ErrNotFound {
+		t.Errorf("Kind() = %v", Kind(err))
+	}
+}
+
+func TestNewCausef(t *testing.T) {
+	cause := stderrors.New("db")
+	err := NewCausef(ErrInternal, cause, "failed: %s", "save")
+	if got, want := err.Error(), "failed: save"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+	if got, want := Technical(err), "failed: save: db"; got != want {
+		t.Errorf("Technical() = %q, want %q", got, want)
+	}
+}
+
+func TestWrapf(t *testing.T) {
+	err := Wrapf(New(ErrNotFound, "x"), "ctx %d", 1)
+	if got, want := err.Error(), "ctx 1: x"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+}
+
+func TestWrapNil(t *testing.T) {
+	if Wrap(nil, "x") != nil {
+		t.Error("Wrap(nil, ...) should be nil")
+	}
+	if Wrapf(nil, "x %d", 1) != nil {
+		t.Error("Wrapf(nil, ...) should be nil")
+	}
+	if WrapKind(ErrNotFound, nil, "x") != nil {
+		t.Error("WrapKind(_, nil, ...) should be nil")
+	}
+	if WithKind(nil, ErrNotFound) != nil {
+		t.Error("WithKind(nil, _) should be nil")
+	}
+}
+
+// ── WithKind ────────────────────────────────────────────────────
+
+func TestWithKind_PreservesPublic(t *testing.T) {
+	err := WithKind(New(ErrInternal, "safe message"), ErrInvalidArgument)
+	if got, want := err.Error(), "safe message"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+	if got := Kind(err); got != ErrInvalidArgument {
+		t.Errorf("Kind() = %v, want %v", got, ErrInvalidArgument)
+	}
+}
+
+func TestWithKind_OnPlainError(t *testing.T) {
+	err := WithKind(stderrors.New("secret"), ErrNotFound)
+	if got := Kind(err); got != ErrNotFound {
+		t.Errorf("Kind() = %v, want %v", got, ErrNotFound)
+	}
+	if got, want := Public(err), ErrNotFound.Error(); got != want {
+		t.Errorf("Public() = %q, want %q", got, want)
+	}
 }

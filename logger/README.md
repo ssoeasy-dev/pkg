@@ -1,11 +1,15 @@
 # pkg/logger
 
-Структурированный логгер для Go-микросервисов SSO Easy.
+Структурированный логгер на базе `log/slog` для Go-микросервисов SSO Easy.
+Поддерживает propagation `trace-id` и `request-id` из контекста, а также
+произвольных пользовательских ключей.
 
 ## Установка
 
+Модуль версии v2:
+
 ```bash
-go get github.com/ssoeasy-dev/pkg/logger@latest
+go get github.com/ssoeasy-dev/pkg/logger/v2@latest
 ```
 
 ## Использование
@@ -13,23 +17,19 @@ go get github.com/ssoeasy-dev/pkg/logger@latest
 ```go
 import "github.com/ssoeasy-dev/pkg/logger"
 
-log := logger.NewLogger(logger.EnvironmentDevelopment, "auth.svc")
+log := logger.NewLogger(logger.Development, "auth.svc")
 
 log.Info(ctx, "User registered", map[string]any{"user_id": id})
 log.Warn(ctx, "Retry attempt", map[string]any{"retry": 2})
 log.Error(ctx, "DB error", map[string]any{"error": err})
-log.Debug(ctx, "Token parsed", map[string]any{"claims": claims}) // только в dev/local
+log.Debug(ctx, "Token parsed", map[string]any{"claims": claims}) // только в Development
 ```
 
 ## API
 
-`NewLogger` возвращает интерфейс `Logger` — используйте его в типах функций и struct-ах:
-
 ```go
-// NewLogger возвращает Logger (интерфейс), не конкретный тип.
-func NewLogger(environment Environment, prefix string) Logger
+func NewLogger(env Environment, service string, opts ...LoggerOption) Logger
 
-// Интерфейс:
 type Logger interface {
     Debug(ctx context.Context, msg string, fields map[string]any)
     Info(ctx context.Context, msg string, fields map[string]any)
@@ -38,88 +38,104 @@ type Logger interface {
 }
 ```
 
-Принимайте `logger.Logger` (интерфейс) в сигнатурах — это позволяет подставить мок в тестах:
+`NewLogger` возвращает интерфейс `Logger` — принимайте его в сигнатурах,
+это упрощает мокирование в тестах:
 
 ```go
-// Правильно:
 func NewServer(addr string, log logger.Logger) *Server { ... }
-
-// Неправильно (слишком конкретный тип):
-func NewServer(addr string, log *logger.Logger) *Server { ... }
 ```
 
 ## Окружения
 
-| Константа                | Значение        | Debug | IsVerbose() |
-| ------------------------ | --------------- | ----- | ----------- |
-| `EnvironmentDevelopment` | `"development"` | ✅    | `true`      |
-| `EnvironmentLocal`       | `"local"`       | ✅    | `true`      |
-| `EnvironmentProduction`  | `"production"`  | ❌    | `false`     |
-| `EnvironmentTest`        | `"test"`        | ❌    | `false`     |
+| Константа          | Вывод                  | Уровень | Формат |
+| ------------------ | ---------------------- | ------- | ------ |
+| `Production`       | `os.Stdout`            | Info    | JSON   |
+| `Development`      | `os.Stdout`            | Debug   | text   |
+| `Test`             | `io.Discard`           | Debug   | text   |
+| *(неизвестное)*    | `os.Stdout`            | Info    | JSON   |
 
-`Debug` выводится только в `development` и `local`. Во всех остальных окружениях вызовы `Debug` игнорируются.
+В `Production` вызовы `Debug` **молча игнорируются** (фильтр по уровню
+в `slog.HandlerOptions`). В `Test` вывод по умолчанию идёт в `io.Discard`,
+но переопределяется опцией `WithOutput` — это удобно для юнит-тестов.
 
-`IsVerbose()` доступен и снаружи — полезен для пропуска дорогого форматирования:
+## Опции
 
 ```go
-if env.IsVerbose() {
-    log.Debug(ctx, "expensive", buildDebugFields())
-}
+// Куда писать. nil игнорируется.
+func WithOutput(w io.Writer) LoggerOption
+
+// Добавить свой контекстный ключ, чьё string-значение
+// будет попадать в каждую запись. Дубликаты игнорируются.
+func AddLogCtxValueOpt(key ContextKey) LoggerOption
+```
+
+Пример:
+
+```go
+const TenantIDKey logger.ContextKey = "tenant-id"
+
+log := logger.NewLogger(
+    logger.Production,
+    "billing.svc",
+    logger.AddLogCtxValueOpt(TenantIDKey),
+)
+
+ctx = context.WithValue(ctx, logger.TraceIDKey, "trace-abc")
+ctx = context.WithValue(ctx, logger.RequestIDKey, "req-xyz")
+ctx = context.WithValue(ctx, TenantIDKey, "acme")
+
+log.Info(ctx, "invoice issued", map[string]any{"invoice_id": 42})
 ```
 
 ## Контекст
 
-`trace_id` и `request_id` автоматически извлекаются из контекста и добавляются в каждую запись:
+Стандартные ключи:
 
 ```go
-ctx = context.WithValue(ctx, logger.TraceIDKey, "abc-123")
-ctx = context.WithValue(ctx, logger.RequestIDKey, "req-456")
-
-log.Info(ctx, "handled", nil)
-// [INFO] handled | trace_id=abc-123 request_id=req-456
+logger.TraceIDKey   // logger.ContextKey("trace-id")
+logger.RequestIDKey // logger.ContextKey("request-id")
 ```
 
-Ключи для записи в контекст:
+Значение должно быть `string`; пустые строки и значения нестрокового
+типа молча опускаются.
 
-```go
-logger.TraceIDKey   // ctxKey("trace_id")
-logger.RequestIDKey // ctxKey("request_id")
-```
+`nil`-контекст безопасен — внутри подменяется на `context.Background()`.
 
 ## Формат вывода
 
-```
-auth.svc 2025/01/01 12:00:00 logger.go:42: [INFO] User registered | trace_id=abc request_id=xyz user_id=1
+`Production` (JSON):
+
+```json
+{"time":"2025-01-01T12:00:00Z","level":"INFO","msg":"handled","service":"auth.svc","trace-id":"abc","request-id":"xyz","user_id":1}
 ```
 
-`trace_id` и `request_id` всегда выводятся первыми, остальные поля — в алфавитном порядке (детерминировано).
+`Development` (text, стандартный `slog`):
+
+```
+time=2025-01-01T12:00:00Z level=INFO msg=handled service=auth.svc trace-id=abc request-id=xyz user_id=1
+```
+
+Порядок атрибутов: `service`, затем сконфигурированные контекстные ключи
+(по умолчанию `trace-id`, `request-id`), затем пользовательские поля
+`fields` **в алфавитном порядке** — вывод детерминирован.
 
 ## Мокирование в тестах
 
-`Logger` — интерфейс, поэтому легко мокируется без дополнительных библиотек:
+`Logger` — интерфейс, мокируется без внешних зависимостей:
 
 ```go
 type noopLogger struct{}
 
-func (noopLogger) Debug(_ context.Context, _ string, _ map[string]any) {}
-func (noopLogger) Info(_ context.Context, _ string, _ map[string]any)  {}
-func (noopLogger) Warn(_ context.Context, _ string, _ map[string]any)  {}
-func (noopLogger) Error(_ context.Context, _ string, _ map[string]any) {}
+func (noopLogger) Debug(context.Context, string, map[string]any) {}
+func (noopLogger) Info(context.Context, string, map[string]any)  {}
+func (noopLogger) Warn(context.Context, string, map[string]any)  {}
+func (noopLogger) Error(context.Context, string, map[string]any) {}
 
-// В тесте:
 svc := NewService(noopLogger{})
 ```
 
-Или через стандартный `testify/mock`:
-
-```go
-type mockLogger struct{ mock.Mock }
-
-func (m *mockLogger) Error(ctx context.Context, msg string, fields map[string]any) {
-    m.Called(ctx, msg, fields)
-}
-// ...
-```
+Либо `testify/mock` по стандартной схеме. Для тестов, проверяющих
+фактический вывод, используйте `WithOutput(&bytes.Buffer{})`.
 
 ## Лицензия
 

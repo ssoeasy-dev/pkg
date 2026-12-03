@@ -3,282 +3,290 @@ package logger
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 )
 
-// capture возвращает logger, пишущий в буфер, и сам буфер.
-func capture(env Environment) (*bytes.Buffer, Logger) {
-	var buf bytes.Buffer
-	return &buf, newLoggerWithWriter(env, "", &buf)
+// --- helpers ---------------------------------------------------------------
+
+// jsonLogger returns a logger writing JSON to buf.
+func jsonLogger(t *testing.T, opts ...LoggerOption) (*bytes.Buffer, Logger) {
+	t.Helper()
+	buf := &bytes.Buffer{}
+	allOpts := append([]LoggerOption{WithOutput(buf)}, opts...)
+	return buf, NewLogger(Production, "test.svc", allOpts...)
 }
 
-// ─── Environment ──────────────────────────────────────────────────────────────
+// textLogger returns a logger writing text to buf.
+func textLogger(t *testing.T, env Environment, opts ...LoggerOption) (*bytes.Buffer, Logger) {
+	t.Helper()
+	buf := &bytes.Buffer{}
+	allOpts := append([]LoggerOption{WithOutput(buf)}, opts...)
+	return buf, NewLogger(env, "test.svc", allOpts...)
+}
 
-func TestEnvironment_IsVerbose(t *testing.T) {
-	tests := []struct {
-		env      Environment
-		expected bool
-	}{
-		{EnvironmentDevelopment, true},
-		{EnvironmentLocal, true},
-		{EnvironmentProduction, false},
-		{EnvironmentTest, false},
+func parseJSON(t *testing.T, s string) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(s)), &m); err != nil {
+		t.Fatalf("not valid JSON: %v\nraw: %s", err, s)
 	}
-	for _, tt := range tests {
-		t.Run(string(tt.env), func(t *testing.T) {
-			if got := tt.env.IsVerbose(); got != tt.expected {
-				t.Errorf("IsVerbose() = %v, want %v", got, tt.expected)
+	return m
+}
+
+// --- basic behaviour -------------------------------------------------------
+
+func TestNewLogger_ReturnsNonNil(t *testing.T) {
+	if NewLogger(Test, "svc") == nil {
+		t.Fatal("NewLogger returned nil")
+	}
+}
+
+func TestNewLogger_Production_WritesJSON(t *testing.T) {
+	buf, log := jsonLogger(t)
+	log.Info(context.Background(), "hello", nil)
+
+	if buf.Len() == 0 {
+		t.Fatal("expected output, got none")
+	}
+	m := parseJSON(t, buf.String())
+	if m["msg"] != "hello" {
+		t.Errorf("msg = %v, want hello", m["msg"])
+	}
+	if m["level"] != "INFO" {
+		t.Errorf("level = %v, want INFO", m["level"])
+	}
+	if m["service"] != "test.svc" {
+		t.Errorf("service = %v, want test.svc", m["service"])
+	}
+}
+
+func TestNewLogger_DefaultEnv_FallsBackToProduction(t *testing.T) {
+	buf := &bytes.Buffer{}
+	log := NewLogger(Environment(999), "test.svc", WithOutput(buf))
+	log.Info(context.Background(), "hi", nil)
+
+	m := parseJSON(t, buf.String())
+	if m["level"] != "INFO" {
+		t.Errorf("level = %v, want INFO", m["level"])
+	}
+}
+
+func TestNewLogger_TestEnv_WithOutputOverride(t *testing.T) {
+	buf := &bytes.Buffer{}
+	log := NewLogger(Test, "test.svc", WithOutput(buf))
+	log.Info(context.Background(), "hi", nil)
+
+	if buf.Len() == 0 {
+		t.Fatal("expected output to buf, got none")
+	}
+	if !strings.Contains(buf.String(), "msg=hi") {
+		t.Errorf("expected text output, got: %s", buf.String())
+	}
+}
+
+// --- levels ----------------------------------------------------------------
+
+func TestLogger_AllLevels(t *testing.T) {
+	cases := []struct {
+		name  string
+		call  func(Logger)
+		level string
+	}{
+		{"debug", func(l Logger) { l.Debug(context.Background(), "m", nil) }, "DEBUG"},
+		{"info", func(l Logger) { l.Info(context.Background(), "m", nil) }, "INFO"},
+		{"warn", func(l Logger) { l.Warn(context.Background(), "m", nil) }, "WARN"},
+		{"error", func(l Logger) { l.Error(context.Background(), "m", nil) }, "ERROR"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			buf, log := textLogger(t, Development) // Debug-enabled
+			tc.call(log)
+			if !strings.Contains(buf.String(), "level="+tc.level) {
+				t.Errorf("expected level %s, got: %s", tc.level, buf.String())
 			}
 		})
 	}
 }
 
-// ─── Info / Warn / Error всегда пишут вывод ───────────────────────────────────
-
-func TestLogger_Info_WritesOutput(t *testing.T) {
-	buf, log := capture(EnvironmentProduction)
-	log.Info(context.Background(), "hello", nil)
-	assertContains(t, buf.String(), "[INFO] hello")
-}
-
-func TestLogger_Warn_WritesOutput(t *testing.T) {
-	buf, log := capture(EnvironmentProduction)
-	log.Warn(context.Background(), "watch out", nil)
-	assertContains(t, buf.String(), "[WARN] watch out")
-}
-
-func TestLogger_Error_WritesOutput(t *testing.T) {
-	buf, log := capture(EnvironmentProduction)
-	log.Error(context.Background(), "boom", nil)
-	assertContains(t, buf.String(), "[ERROR] boom")
-}
-
-// ─── Debug: включён только в dev/local ───────────────────────────────────────
-
-func TestLogger_Debug_WrittenInDevelopment(t *testing.T) {
-	buf, log := capture(EnvironmentDevelopment)
-	log.Debug(context.Background(), "dev detail", nil)
-	assertContains(t, buf.String(), "[DEBUG] dev detail")
-}
-
-func TestLogger_Debug_WrittenInLocal(t *testing.T) {
-	buf, log := capture(EnvironmentLocal)
-	log.Debug(context.Background(), "local detail", nil)
-	assertContains(t, buf.String(), "[DEBUG] local detail")
-}
-
-func TestLogger_Debug_SuppressedInProduction(t *testing.T) {
-	buf, log := capture(EnvironmentProduction)
-	log.Debug(context.Background(), "secret", nil)
+func TestLogger_DebugFilteredInProduction(t *testing.T) {
+	buf, log := jsonLogger(t)
+	log.Debug(context.Background(), "debug msg", nil)
 	if buf.Len() != 0 {
-		t.Errorf("expected no output in production, got: %q", buf.String())
+		t.Errorf("debug should be filtered in production, got: %s", buf.String())
 	}
 }
 
-func TestLogger_Debug_SuppressedInTest(t *testing.T) {
-	buf, log := capture(EnvironmentTest)
-	log.Debug(context.Background(), "test detail", nil)
-	if buf.Len() != 0 {
-		t.Errorf("expected no output in test env, got: %q", buf.String())
+func TestLogger_DebugShownInDevelopment(t *testing.T) {
+	buf, log := textLogger(t, Development)
+	log.Debug(context.Background(), "debug msg", nil)
+	if !strings.Contains(buf.String(), "debug msg") {
+		t.Errorf("expected debug message, got: %s", buf.String())
 	}
 }
 
-// ─── Контекст: enrichFromContext ──────────────────────────────────────────────
+// --- context enrichment ----------------------------------------------------
 
-func TestLogger_Context_TraceID_Included(t *testing.T) {
-	buf, log := capture(EnvironmentProduction)
-	ctx := context.WithValue(context.Background(), TraceIDKey, "abc-123")
-	log.Info(ctx, "msg", nil)
-	assertContains(t, buf.String(), "trace_id=abc-123")
+func TestLogger_TraceAndRequestIDs(t *testing.T) {
+	buf, log := jsonLogger(t)
+	ctx := context.WithValue(context.Background(), TraceIDKey, "trace-123")
+	ctx = context.WithValue(ctx, RequestIDKey, "req-456")
+	log.Info(ctx, "hi", nil)
+
+	m := parseJSON(t, buf.String())
+	if m["trace-id"] != "trace-123" {
+		t.Errorf("trace-id = %v, want trace-123", m["trace-id"])
+	}
+	if m["request-id"] != "req-456" {
+		t.Errorf("request-id = %v, want req-456", m["request-id"])
+	}
 }
 
-func TestLogger_Context_RequestID_Included(t *testing.T) {
-	buf, log := capture(EnvironmentProduction)
-	ctx := context.WithValue(context.Background(), RequestIDKey, "req-456")
-	log.Info(ctx, "msg", nil)
-	assertContains(t, buf.String(), "request_id=req-456")
+func TestLogger_EmptyTraceIDsOmitted(t *testing.T) {
+	buf, log := jsonLogger(t)
+	ctx := context.WithValue(context.Background(), TraceIDKey, "")
+	ctx = context.WithValue(ctx, RequestIDKey, "")
+	log.Info(ctx, "hi", nil)
+
+	m := parseJSON(t, buf.String())
+	if _, ok := m["trace-id"]; ok {
+		t.Error("empty trace-id should be omitted")
+	}
+	if _, ok := m["request-id"]; ok {
+		t.Error("empty request-id should be omitted")
+	}
 }
 
-func TestLogger_Context_BothIDs_IncludedAndOrdered(t *testing.T) {
-	buf, log := capture(EnvironmentProduction)
-	ctx := context.WithValue(context.Background(), TraceIDKey, "t1")
-	ctx = context.WithValue(ctx, RequestIDKey, "r1")
-	log.Info(ctx, "msg", nil)
+func TestLogger_NonStringTraceIDsIgnored(t *testing.T) {
+	buf, log := jsonLogger(t)
+	ctx := context.WithValue(context.Background(), TraceIDKey, 12345)
+	log.Info(ctx, "hi", nil)
+
+	m := parseJSON(t, buf.String())
+	if _, ok := m["trace-id"]; ok {
+		t.Error("non-string trace-id should be omitted")
+	}
+}
+
+func TestLogger_CustomContextKey(t *testing.T) {
+	const TenantIDKey ContextKey = "tenant-id"
+	buf, log := jsonLogger(t, AddLogCtxValueOpt(TenantIDKey))
+	ctx := context.WithValue(context.Background(), TenantIDKey, "acme")
+	log.Info(ctx, "hi", nil)
+
+	m := parseJSON(t, buf.String())
+	if m["tenant-id"] != "acme" {
+		t.Errorf("tenant-id = %v, want acme", m["tenant-id"])
+	}
+}
+
+func TestLogger_CustomContextKey_DuplicateIgnored(t *testing.T) {
+	// Re-adding TraceIDKey must not duplicate the attribute.
+	buf, log := jsonLogger(t, AddLogCtxValueOpt(TraceIDKey))
+	ctx := context.WithValue(context.Background(), TraceIDKey, "abc")
+	log.Info(ctx, "hi", nil)
 
 	out := buf.String()
-	assertContains(t, out, "trace_id=t1")
-	assertContains(t, out, "request_id=r1")
-
-	// trace_id всегда перед request_id
-	tiPos := strings.Index(out, "trace_id")
-	riPos := strings.Index(out, "request_id")
-	if tiPos >= riPos {
-		t.Errorf("expected trace_id before request_id, got: %q", out)
+	if strings.Count(out, `"trace-id"`) != 1 {
+		t.Errorf("trace-id attribute should appear exactly once, got: %s", out)
 	}
 }
 
-func TestLogger_NilContext_DoesNotPanic(t *testing.T) {
-	_, log := capture(EnvironmentProduction)
-	// nil context не паникует
-	log.Info(nil, "msg", nil) //nolint:staticcheck
+// --- fields ----------------------------------------------------------------
+
+func TestLogger_FieldsSortedAlphabetically(t *testing.T) {
+	buf, log := jsonLogger(t)
+	log.Info(context.Background(), "hi", map[string]any{
+		"zebra": 1,
+		"alpha": 2,
+		"mike":  3,
+	})
+	line := buf.String()
+	iAlpha := strings.Index(line, `"alpha"`)
+	iMike := strings.Index(line, `"mike"`)
+	iZebra := strings.Index(line, `"zebra"`)
+	if !(iAlpha < iMike && iMike < iZebra) {
+		t.Errorf("fields not sorted: alpha=%d mike=%d zebra=%d\nline=%s", iAlpha, iMike, iZebra, line)
+	}
 }
 
-func TestLogger_NilFields_DoesNotPanic(t *testing.T) {
-	_, log := capture(EnvironmentProduction)
-	log.Info(context.Background(), "msg", nil)
+func TestLogger_NilFields(t *testing.T) {
+	buf, log := jsonLogger(t)
+	log.Info(context.Background(), "hi", nil)
+	m := parseJSON(t, buf.String())
+	if m["msg"] != "hi" {
+		t.Errorf("msg = %v, want hi", m["msg"])
+	}
 }
 
-func TestLogger_EmptyContext_NoSeparator(t *testing.T) {
-	buf, log := capture(EnvironmentProduction)
-	log.Info(context.Background(), "clean msg", nil)
+func TestLogger_FieldsAreSerialized(t *testing.T) {
+	buf, log := jsonLogger(t)
+	log.Info(context.Background(), "hi", map[string]any{
+		"count": 42,
+		"tag":   "a",
+		"ok":    true,
+	})
+	m := parseJSON(t, buf.String())
+	if m["count"] != float64(42) {
+		t.Errorf("count = %v, want 42", m["count"])
+	}
+	if m["tag"] != "a" {
+		t.Errorf("tag = %v, want a", m["tag"])
+	}
+	if m["ok"] != true {
+		t.Errorf("ok = %v, want true", m["ok"])
+	}
+}
+
+// --- robustness ------------------------------------------------------------
+
+func TestLogger_NilContextDoesNotPanic(t *testing.T) {
+	_, log := jsonLogger(t)
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("nil context panicked: %v", r)
+		}
+	}()
+	log.Info(nil, "hi", nil) //nolint:staticcheck // nil ctx is deliberately tested
+}
+
+func TestWithOutput_NilWriterDoesNotOverride(t *testing.T) {
+	buf, log := jsonLogger(t, WithOutput(nil))
+	log.Info(context.Background(), "hi", nil)
+	if buf.Len() == 0 {
+		t.Error("expected output, got none")
+	}
+}
+
+// --- text format -----------------------------------------------------------
+
+func TestLogger_TextOutput_Development(t *testing.T) {
+	buf, log := textLogger(t, Development)
+	log.Info(context.Background(), "hello", map[string]any{"user_id": "u1"})
 	out := buf.String()
-	if strings.Contains(out, " | ") {
-		t.Errorf("expected no separator without fields, got: %q", out)
-	}
-}
-
-// ─── Поля ─────────────────────────────────────────────────────────────────────
-
-func TestLogger_Fields_IncludedInOutput(t *testing.T) {
-	buf, log := capture(EnvironmentProduction)
-	log.Info(context.Background(), "msg", map[string]any{"user_id": 42})
-	assertContains(t, buf.String(), "user_id=42")
-}
-
-func TestLogger_Fields_SeparatorPresentWhenFieldsExist(t *testing.T) {
-	buf, log := capture(EnvironmentProduction)
-	log.Info(context.Background(), "msg", map[string]any{"x": 1})
-	assertContains(t, buf.String(), " | ")
-}
-
-func TestLogger_Fields_DeterministicOrder(t *testing.T) {
-	// Запускаем несколько раз — порядок полей должен быть стабильным.
-	capture(EnvironmentProduction)
-	fields := map[string]any{"z": 1, "a": 2, "m": 3}
-
-	results := make([]string, 5)
-	for i := range results {
-		var buf bytes.Buffer
-		l := newLoggerWithWriter(EnvironmentProduction, "", &buf)
-		l.Info(context.Background(), "msg", fields)
-		results[i] = buf.String()
-	}
-	for i := 1; i < len(results); i++ {
-		if results[i] != results[0] {
-			t.Errorf("non-deterministic output: %q vs %q", results[0], results[i])
+	for _, want := range []string{
+		"msg=hello",
+		"user_id=u1",
+		"service=test.svc",
+		"level=INFO",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in output: %s", want, out)
 		}
 	}
 }
 
-func TestLogger_Fields_SortedAfterTraceAndRequest(t *testing.T) {
-	buf, log := capture(EnvironmentProduction)
-	ctx := context.WithValue(context.Background(), TraceIDKey, "t")
-	log.Info(ctx, "msg", map[string]any{"z_field": 1, "a_field": 2})
+// --- mockability -----------------------------------------------------------
 
-	out := buf.String()
-	// trace_id идёт первым, затем a_field, затем z_field
-	tiPos := strings.Index(out, "trace_id")
-	aPos := strings.Index(out, "a_field")
-	zPos := strings.Index(out, "z_field")
+type noopLogger struct{}
 
-	if tiPos >= aPos || aPos >= zPos {
-		t.Errorf("unexpected field order: %q", out)
-	}
-}
+func (noopLogger) Debug(context.Context, string, map[string]any) {}
+func (noopLogger) Info(context.Context, string, map[string]any)  {}
+func (noopLogger) Warn(context.Context, string, map[string]any)  {}
+func (noopLogger) Error(context.Context, string, map[string]any) {}
 
-// ─── enrichFromContext: не мутирует оригинальный map ─────────────────────────
-
-func TestEnrichFromContext_DoesNotMutateOriginalMap(t *testing.T) {
-	original := map[string]any{"key": "val"}
-	ctx := context.WithValue(context.Background(), TraceIDKey, "t1")
-
-	enriched := enrichFromContext(ctx, original)
-
-	if _, ok := original["trace_id"]; ok {
-		t.Error("enrichFromContext mutated the original map")
-	}
-	if enriched["trace_id"] != "t1" {
-		t.Errorf("enriched map missing trace_id, got: %v", enriched)
-	}
-}
-
-func TestEnrichFromContext_NoContextValues_ReturnsSameMap(t *testing.T) {
-	original := map[string]any{"key": "val"}
-	result := enrichFromContext(context.Background(), original)
-
-	// Без контекстных значений возвращается тот же самый map (не копия).
-	if result == nil || result["key"] != "val" {
-		t.Error("expected original map to be returned unchanged")
-	}
-}
-
-func TestEnrichFromContext_NilContext_ReturnsSameMap(t *testing.T) {
-	original := map[string]any{"key": "val"}
-	result := enrichFromContext(nil, original) //nolint:staticcheck
-	if result["key"] != "val" {
-		t.Errorf("expected original map for nil ctx, got: %v", result)
-	}
-}
-
-func TestEnrichFromContext_NilMap_WithContextValues(t *testing.T) {
-	ctx := context.WithValue(context.Background(), TraceIDKey, "x")
-	result := enrichFromContext(ctx, nil)
-	if result["trace_id"] != "x" {
-		t.Errorf("expected trace_id in enriched nil map, got: %v", result)
-	}
-}
-
-// ─── formatFields ─────────────────────────────────────────────────────────────
-
-func TestFormatFields_TraceAndRequestFirst(t *testing.T) {
-	fields := map[string]any{
-		"trace_id":   "t",
-		"request_id": "r",
-		"z":          1,
-		"a":          2,
-	}
-	out := formatFields(fields)
-
-	if !strings.HasPrefix(out, "trace_id=t request_id=r") {
-		t.Errorf("expected trace_id and request_id first, got: %q", out)
-	}
-}
-
-func TestFormatFields_OnlyTraceID(t *testing.T) {
-	out := formatFields(map[string]any{"trace_id": "t", "foo": "bar"})
-	if !strings.HasPrefix(out, "trace_id=t") {
-		t.Errorf("expected trace_id first, got: %q", out)
-	}
-}
-
-func TestFormatFields_OnlyRequestID(t *testing.T) {
-	out := formatFields(map[string]any{"request_id": "r", "foo": "bar"})
-	if !strings.HasPrefix(out, "request_id=r") {
-		t.Errorf("expected request_id first, got: %q", out)
-	}
-}
-
-func TestFormatFields_SortsRemainingKeys(t *testing.T) {
-	out := formatFields(map[string]any{"z": 3, "a": 1, "m": 2})
-	expected := "a=1 m=2 z=3"
-	if out != expected {
-		t.Errorf("got %q, want %q", out, expected)
-	}
-}
-
-func TestFormatFields_EmptyMap(t *testing.T) {
-	out := formatFields(map[string]any{})
-	if out != "" {
-		t.Errorf("expected empty string, got: %q", out)
-	}
-}
-
-// ─── helpers ──────────────────────────────────────────────────────────────────
-
-func assertContains(t *testing.T, s, substr string) {
-	t.Helper()
-	if !strings.Contains(s, substr) {
-		t.Errorf("expected %q to contain %q", s, substr)
-	}
+func TestLogger_InterfaceIsMockable(t *testing.T) {
+	var l Logger = noopLogger{}
+	l.Info(context.Background(), "hi", nil)
 }

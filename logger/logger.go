@@ -1,39 +1,41 @@
+// Package logger provides a slog-based structured logger with support for
+// trace-ID and request-ID propagation via context.
 package logger
 
 import (
 	"context"
-	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"os"
 	"sort"
-	"strings"
 )
 
-type ctxKey string
+// ContextKey is the type used for context keys read by the logger.
+// Use ContextKey values (rather than plain strings) to avoid collisions
+// with keys from other packages.
+type ContextKey string
+
+// Context keys for distributed tracing and request correlation.
+const (
+	TraceIDKey   ContextKey = "trace-id"
+	RequestIDKey ContextKey = "request-id"
+)
+
+// Environment represents the runtime environment for the logger.
+type Environment int
 
 const (
-	TraceIDKey   ctxKey = "trace_id"
-	RequestIDKey ctxKey = "request_id"
+	// Production enables JSON output on stdout at Info level and above.
+	Production Environment = iota
+	// Development enables human-readable text output on stdout at Debug level.
+	Development
+	// Test silences output (defaults to io.Discard); override with WithOutput.
+	Test
 )
 
-// Environment определяет окружение запуска приложения.
-type Environment string
-
-const (
-	EnvironmentDevelopment Environment = "development"
-	EnvironmentProduction  Environment = "production"
-	EnvironmentTest        Environment = "test"
-	EnvironmentLocal       Environment = "local"
-)
-
-// IsVerbose сообщает, включён ли Debug-вывод для данного окружения.
-func (e Environment) IsVerbose() bool {
-	return e == EnvironmentDevelopment || e == EnvironmentLocal
-}
-
-// Logger — интерфейс логгера для Go-микросервисов SSO Easy.
-// Все методы принимают context для автоматического обогащения trace_id / request_id.
+// Logger defines the application logging interface.
+// Every logging method accepts a context, a message, and an optional map of
+// structured fields. A nil fields map is treated as empty.
 type Logger interface {
 	Debug(ctx context.Context, msg string, fields map[string]any)
 	Info(ctx context.Context, msg string, fields map[string]any)
@@ -41,107 +43,102 @@ type Logger interface {
 	Error(ctx context.Context, msg string, fields map[string]any)
 }
 
-type logger struct {
-	log         *log.Logger
-	environment Environment
+// slogLogger is the slog-based implementation of Logger.
+type slogLogger struct {
+	logger  *slog.Logger
+	service string
+	ctxKeys []ContextKey
+	writer  io.Writer
+	level   slog.Level
+	json    bool
 }
 
-// NewLogger создаёт Logger, пишущий в stdout.
-// prefix добавляется к каждой строке (например, "auth.svc").
-// Debug выводится только для EnvironmentDevelopment и EnvironmentLocal.
-func NewLogger(environment Environment, prefix string) Logger {
-	return newLoggerWithWriter(environment, prefix, os.Stdout)
-}
+// Compile-time assertion that *slogLogger implements Logger.
+var _ Logger = (*slogLogger)(nil)
 
-// newLoggerWithWriter создаёт logger с произвольным io.Writer.
-// Используется в тестах для перехвата вывода.
-func newLoggerWithWriter(environment Environment, prefix string, w io.Writer) Logger {
-	p := prefix
-	if p != "" {
-		p += " "
+// NewLogger creates a new Logger for the given environment and service name.
+//
+//   - Production: JSON handler on stdout, Info level
+//   - Development: text handler on stdout, Debug level
+//   - Test: text handler on io.Discard, Debug level
+//
+// Pass options (e.g. WithOutput, AddLogCtxValueOpt) to customise behaviour.
+func NewLogger(env Environment, service string, opts ...LoggerOption) Logger {
+	l := &slogLogger{
+		service: service,
+		ctxKeys: []ContextKey{TraceIDKey, RequestIDKey},
 	}
-	return &logger{
-		log:         log.New(w, p, log.LstdFlags|log.Lshortfile),
-		environment: environment,
+
+	switch env {
+	case Production:
+		l.level, l.json, l.writer = slog.LevelInfo, true, os.Stdout
+	case Development:
+		l.level, l.json, l.writer = slog.LevelDebug, false, os.Stdout
+	case Test:
+		l.level, l.json, l.writer = slog.LevelDebug, false, io.Discard
+	default:
+		l.level, l.json, l.writer = slog.LevelInfo, true, os.Stdout
 	}
-}
 
-func (l logger) Debug(ctx context.Context, msg string, fields map[string]any) {
-	if l.environment.IsVerbose() {
-		l.write("DEBUG", msg, enrichFromContext(ctx, fields))
+	for _, opt := range opts {
+		opt(l)
 	}
-}
 
-func (l logger) Info(ctx context.Context, msg string, fields map[string]any) {
-	l.write("INFO", msg, enrichFromContext(ctx, fields))
-}
-
-func (l logger) Warn(ctx context.Context, msg string, fields map[string]any) {
-	l.write("WARN", msg, enrichFromContext(ctx, fields))
-}
-
-func (l logger) Error(ctx context.Context, msg string, fields map[string]any) {
-	l.write("ERROR", msg, enrichFromContext(ctx, fields))
-}
-
-func (l logger) write(level, msg string, fields map[string]any) {
-	output := fmt.Sprintf("[%s] %s", level, msg)
-	if len(fields) > 0 {
-		output += " | " + formatFields(fields)
+	handlerOpts := &slog.HandlerOptions{Level: l.level}
+	var handler slog.Handler
+	if l.json {
+		handler = slog.NewJSONHandler(l.writer, handlerOpts)
+	} else {
+		handler = slog.NewTextHandler(l.writer, handlerOpts)
 	}
-	_ = l.log.Output(3, output)
+
+	l.logger = slog.New(handler)
+	return l
 }
 
-// enrichFromContext копирует fields и добавляет trace_id / request_id из ctx,
-// если они присутствуют. Не мутирует оригинальный map.
-// Если в ctx нет нужных значений — возвращает оригинальный map без копирования.
-func enrichFromContext(ctx context.Context, fields map[string]any) map[string]any {
+// log is the internal dispatch method. It enriches every entry with the
+// service name, any context keys configured on the logger, and the
+// user-provided fields (sorted alphabetically for deterministic output).
+func (l *slogLogger) log(ctx context.Context, level slog.Level, msg string, fields map[string]any) {
 	if ctx == nil {
-		return fields
+		ctx = context.Background()
 	}
 
-	traceID := ctx.Value(TraceIDKey)
-	requestID := ctx.Value(RequestIDKey)
+	attrs := make([]slog.Attr, 0, len(fields)+1+len(l.ctxKeys))
+	attrs = append(attrs, slog.String("service", l.service))
 
-	if traceID == nil && requestID == nil {
-		return fields
-	}
-
-	enriched := make(map[string]any, len(fields)+2)
-	for k, v := range fields {
-		enriched[k] = v
-	}
-	if traceID != nil {
-		enriched["trace_id"] = traceID
-	}
-	if requestID != nil {
-		enriched["request_id"] = requestID
-	}
-	return enriched
-}
-
-// formatFields сериализует поля в "k=v" пары.
-// trace_id и request_id всегда идут первыми; остальные ключи сортируются.
-func formatFields(fields map[string]any) string {
-	pairs := make([]string, 0, len(fields))
-
-	if v, ok := fields["trace_id"]; ok {
-		pairs = append(pairs, fmt.Sprintf("trace_id=%v", v))
-	}
-	if v, ok := fields["request_id"]; ok {
-		pairs = append(pairs, fmt.Sprintf("request_id=%v", v))
-	}
-
-	rest := make([]string, 0, len(fields))
-	for k := range fields {
-		if k != "trace_id" && k != "request_id" {
-			rest = append(rest, k)
+	for _, key := range l.ctxKeys {
+		if v, ok := ctx.Value(key).(string); ok && v != "" {
+			attrs = append(attrs, slog.String(string(key), v))
 		}
 	}
-	sort.Strings(rest)
-	for _, k := range rest {
-		pairs = append(pairs, fmt.Sprintf("%s=%v", k, fields[k]))
+
+	if len(fields) > 0 {
+		keys := make([]string, 0, len(fields))
+		for k := range fields {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			attrs = append(attrs, slog.Any(k, fields[k]))
+		}
 	}
 
-	return strings.Join(pairs, " ")
+	l.logger.LogAttrs(ctx, level, msg, attrs...)
+}
+
+func (l *slogLogger) Debug(ctx context.Context, msg string, fields map[string]any) {
+	l.log(ctx, slog.LevelDebug, msg, fields)
+}
+
+func (l *slogLogger) Info(ctx context.Context, msg string, fields map[string]any) {
+	l.log(ctx, slog.LevelInfo, msg, fields)
+}
+
+func (l *slogLogger) Warn(ctx context.Context, msg string, fields map[string]any) {
+	l.log(ctx, slog.LevelWarn, msg, fields)
+}
+
+func (l *slogLogger) Error(ctx context.Context, msg string, fields map[string]any) {
+	l.log(ctx, slog.LevelError, msg, fields)
 }

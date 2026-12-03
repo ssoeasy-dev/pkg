@@ -56,6 +56,7 @@ var knownKinds = []error{
 // Error — структурированная ошибка пакета.
 type Error struct {
 	kind   error
+	kindLocked bool
 	public string
 	cause  error
 }
@@ -91,7 +92,12 @@ func (e *Error) Error() string {
 }
 
 // Unwrap — для errors.Is/As/Unwrap.
-func (e *Error) Unwrap() error { return e.cause }
+func (e *Error) Unwrap() error {
+	if e.kindLocked {
+		return nil
+	}
+	return e.cause
+}
 
 // Is — сравнение по kind.
 func (e *Error) Is(target error) bool {
@@ -151,7 +157,7 @@ func Wrap(err error, public string) error {
 	if err == nil {
 		return nil
 	}
-	return &Error{public: public, cause: err}
+	return &Error{kind: Kind(err), public: public, cause: err}
 }
 
 // Wrapf — форматированный Wrap.
@@ -164,7 +170,7 @@ func WrapKind(kind, err error, public string) error {
 	if err == nil {
 		return nil
 	}
-	return &Error{kind: kind, public: public, cause: err}
+	return &Error{kind: kind, kindLocked: true, public: public, cause: err}
 }
 
 // WithKind возвращает ошибку с переопределённым kind, сохраняя cause и
@@ -173,7 +179,7 @@ func WithKind(err error, kind error) error {
 	if err == nil {
 		return nil
 	}
-	return &Error{kind: kind, cause: err}
+	return &Error{kind: kind, kindLocked: true, cause: err}
 }
 
 // ── Extractors ────────────────────────────────────────────────────

@@ -1,3 +1,3 @@
-module github.com/ssoeasy-dev/pkg/logger
+module github.com/ssoeasy-dev/pkg/logger/v2
 
-go 1.24.1
+go 1.27.4

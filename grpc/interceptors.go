@@ -5,7 +5,7 @@ import (
 	"runtime/debug"
 	"time"
 
-	"github.com/ssoeasy-dev/pkg/logger"
+	"github.com/ssoeasy-dev/pkg/logger/v2"
 
 	"github.com/google/uuid"
 	"google.golang.org/grpc"
@@ -33,14 +33,14 @@ type StreamServerInterceptor = grpc.StreamServerInterceptor
 // it in the context via logger.TraceIDKey. A new UUID is generated if the
 // header is absent or empty.
 func TraceIDInterceptor() grpc.UnaryServerInterceptor {
-	return metadataInterceptor(HeaderTraceID, logger.TraceIDKey)
+	return MetadataInterceptor(HeaderTraceID, logger.TraceIDKey)
 }
 
 // RequestIDInterceptor reads x-request-id from incoming gRPC metadata and
 // stores it in the context via logger.RequestIDKey. A new UUID is generated
 // if the header is absent or empty.
 func RequestIDInterceptor() grpc.UnaryServerInterceptor {
-	return metadataInterceptor(HeaderRequestID, logger.RequestIDKey)
+	return MetadataInterceptor(HeaderRequestID, logger.RequestIDKey)
 }
 
 // LoggingInterceptor logs each unary RPC with the full method name, duration,
@@ -239,7 +239,7 @@ func StreamErrorHandlerInterceptor(log logger.Logger, handler ErrorHandler) grpc
 // metadataInterceptor is the shared implementation for TraceIDInterceptor and
 // RequestIDInterceptor. It extracts a single header value from incoming
 // metadata and injects it into the context under ctxKey.
-func metadataInterceptor(header string, ctxKey any) grpc.UnaryServerInterceptor {
+func MetadataInterceptor(header string, ctxKey any) grpc.UnaryServerInterceptor {
 	return func(
 		ctx context.Context,
 		req any,

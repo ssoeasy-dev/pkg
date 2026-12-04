@@ -1,11 +1,11 @@
 module github.com/ssoeasy-dev/pkg/grpc
 
-go 1.27.4
+go 1.26.11
 
 require (
 	github.com/google/uuid v1.6.0
-	github.com/ssoeasy-dev/pkg/errors/v2 v2.0.0-beta.2
-	github.com/ssoeasy-dev/pkg/logger/v2 v2.0.0-beta.1
+	github.com/ssoeasy-dev/pkg/errors/v2 v2.0.0
+	github.com/ssoeasy-dev/pkg/logger/v2 v2.0.0
 	github.com/stretchr/testify v1.11.1
 	google.golang.org/grpc v1.80.0
 )
@@ -23,3 +23,7 @@ require (
 	gopkg.in/check.v1 v1.0.0-20201130134442-10cb98267c6c // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
+
+replace github.com/ssoeasy-dev/pkg/errors/v2 => ../errors
+
+replace github.com/ssoeasy-dev/pkg/logger/v2 => ../logger

@@ -236,9 +236,11 @@ func StreamErrorHandlerInterceptor(log logger.Logger, handler ErrorHandler) grpc
 
 // ----- Helpers ----------------------------------------------------------------
 
-// metadataInterceptor is the shared implementation for TraceIDInterceptor and
-// RequestIDInterceptor. It extracts a single header value from incoming
-// metadata and injects it into the context under ctxKey.
+// MetadataInterceptor is the shared implementation for TraceIDInterceptor and
+// RequestIDInterceptor: it extracts a single header value from incoming
+// metadata and injects it into the context under ctxKey. A fresh UUID is
+// generated when the header is absent, which is right for correlation ids but
+// wrong for identity headers - use RequiredMetadataInterceptor for those.
 func MetadataInterceptor(header string, ctxKey any) grpc.UnaryServerInterceptor {
 	return func(
 		ctx context.Context,
@@ -250,13 +252,50 @@ func MetadataInterceptor(header string, ctxKey any) grpc.UnaryServerInterceptor 
 	}
 }
 
+// RequiredMetadataInterceptor extracts a header value and rejects the call with
+// codes.Unauthenticated when the header is absent or empty. An optional
+// validate function may reject malformed values (also as Unauthenticated).
+func RequiredMetadataInterceptor(
+	header string,
+	ctxKey any,
+	validate ...func(string) error,
+) grpc.UnaryServerInterceptor {
+	return func(
+		ctx context.Context,
+		req any,
+		_ *grpc.UnaryServerInfo,
+		handler grpc.UnaryHandler,
+	) (any, error) {
+		value, ok := metadataHeader(ctx, header)
+		if !ok {
+			return nil, status.Error(codes.Unauthenticated, header+" is required")
+		}
+
+		if len(validate) > 0 && validate[0] != nil {
+			if err := validate[0](value); err != nil {
+				return nil, status.Errorf(codes.Unauthenticated, "invalid %s: %v", header, err)
+			}
+		}
+
+		return handler(context.WithValue(ctx, ctxKey, value), req)
+	}
+}
+
+// metadataHeader reads the first non-empty value of header from incoming metadata.
+func metadataHeader(ctx context.Context, header string) (string, bool) {
+	if md, ok := metadata.FromIncomingContext(ctx); ok {
+		if values := md.Get(header); len(values) > 0 && values[0] != "" {
+			return values[0], true
+		}
+	}
+	return "", false
+}
+
 // extractMetadata reads the first value of header from incoming gRPC metadata.
 // Returns a fresh UUID string when the header is absent or empty.
 func extractMetadata(ctx context.Context, header string) string {
-	if md, ok := metadata.FromIncomingContext(ctx); ok {
-		if values := md.Get(header); len(values) > 0 && values[0] != "" {
-			return values[0]
-		}
+	if value, ok := metadataHeader(ctx, header); ok {
+		return value
 	}
 	return uuid.New().String()
 }

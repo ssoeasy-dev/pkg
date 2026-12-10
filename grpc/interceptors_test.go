@@ -2,6 +2,7 @@ package grpc_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/ssoeasy-dev/pkg/errors/v2"
@@ -291,4 +292,86 @@ func TestStreamRecoveryInterceptor_PanicWithError_ReturnsInternal(t *testing.T) 
 	st, ok := status.FromError(err)
 	require.True(t, ok)
 	assert.Equal(t, codes.Internal, st.Code())
+}
+
+// ─── RequiredMetadataInterceptor ──────────────────────────────────────────────
+
+func TestRequiredMetadataInterceptor(t *testing.T) {
+	const header = "x-client-id"
+	const key = "client-id"
+
+	t.Run("injects value into context", func(t *testing.T) {
+		var got any
+
+		interceptor := pkggrpc.RequiredMetadataInterceptor(header, key)
+		ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs(header, "client-1"))
+
+		_, err := interceptor(ctx, nil, &grpc.UnaryServerInfo{}, func(ctx context.Context, _ any) (any, error) {
+			got = ctx.Value(key)
+			return nil, nil
+		})
+
+		require.NoError(t, err)
+		assert.Equal(t, "client-1", got)
+	})
+
+	t.Run("rejects missing header", func(t *testing.T) {
+		called := false
+
+		interceptor := pkggrpc.RequiredMetadataInterceptor(header, key)
+
+		_, err := interceptor(context.Background(), nil, &grpc.UnaryServerInfo{}, func(context.Context, any) (any, error) {
+			called = true
+			return nil, nil
+		})
+
+		require.Error(t, err)
+		assert.Equal(t, codes.Unauthenticated, status.Code(err))
+		assert.False(t, called, "handler must not be called")
+	})
+
+	t.Run("rejects empty header", func(t *testing.T) {
+		interceptor := pkggrpc.RequiredMetadataInterceptor(header, key)
+		ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs(header, ""))
+
+		_, err := interceptor(ctx, nil, &grpc.UnaryServerInfo{}, func(context.Context, any) (any, error) {
+			return nil, nil
+		})
+
+		require.Error(t, err)
+		assert.Equal(t, codes.Unauthenticated, status.Code(err))
+	})
+
+	t.Run("rejects malformed value", func(t *testing.T) {
+		interceptor := pkggrpc.RequiredMetadataInterceptor(header, key, func(v string) error {
+			if v != "valid" {
+				return fmt.Errorf("malformed")
+			}
+			return nil
+		})
+		ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs(header, "broken"))
+
+		_, err := interceptor(ctx, nil, &grpc.UnaryServerInfo{}, func(context.Context, any) (any, error) {
+			return nil, nil
+		})
+
+		require.Error(t, err)
+		assert.Equal(t, codes.Unauthenticated, status.Code(err))
+	})
+
+	t.Run("accepts value passing validation", func(t *testing.T) {
+		interceptor := pkggrpc.RequiredMetadataInterceptor(header, key, func(v string) error {
+			if v != "valid" {
+				return fmt.Errorf("malformed")
+			}
+			return nil
+		})
+		ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs(header, "valid"))
+
+		_, err := interceptor(ctx, nil, &grpc.UnaryServerInfo{}, func(context.Context, any) (any, error) {
+			return nil, nil
+		})
+
+		require.NoError(t, err)
+	})
 }

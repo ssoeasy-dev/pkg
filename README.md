@@ -12,7 +12,7 @@
 | `rmq`    | `github.com/ssoeasy-dev/pkg/rmq`    | v1.0.4           | RabbitMQ клиент и consumer с retry/DLQ логикой        |
 | `s3`     | `github.com/ssoeasy-dev/pkg/s3`     | v1.0.3           | Generic S3 клиент (AWS, Tinkoff, Yandex, MinIO)       |
 | `errors/v2` | `github.com/ssoeasy-dev/pkg/errors/v2` | v2.0.0        | Кастомная обработка ошибок с Kind                     |
-| `http`   | `github.com/ssoeasy-dev/pkg/http`   | v0.2.0           | Общий HTTP-кит (ошибки, middleware, статика, CSRF)    |
+| `http`   | `github.com/ssoeasy-dev/pkg/http`   | v0.1.0           | Общий HTTP-кит (ошибки, middleware, статика, CSRF)    |
 
 ## Структура репозитория
 

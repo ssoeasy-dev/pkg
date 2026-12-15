@@ -11,7 +11,7 @@ cookie/CSRF.
 ## Установка
 
 ```
-go get github.com/ssoeasy-dev/pkg/http@v0.2.0
+go get github.com/ssoeasy-dev/pkg/http@v0.1.0
 ```
 
 Внутри монорепозитория `sso/pkg` модули связаны через `replace` (как в

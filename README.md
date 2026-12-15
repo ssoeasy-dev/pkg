@@ -7,11 +7,12 @@
 | Пакет    | Модуль                              | Последняя версия | Описание                                              |
 | -------- | ----------------------------------- | ---------------- | ----------------------------------------------------- |
 | `db`     | `github.com/ssoeasy-dev/pkg/db`     | v1.0.10          | Generic репозиторий поверх GORM + transaction manager |
-| `logger` | `github.com/ssoeasy-dev/pkg/logger` | v1.0.1           | Структурированный логгер                              |
-| `grpc`   | `github.com/ssoeasy-dev/pkg/grpc`   | v1.0.2           | Настройка gRPC-сервера с интерцепторами               |
+| `logger/v2` | `github.com/ssoeasy-dev/pkg/logger/v2` | v2.0.0        | Структурированный логгер                              |
+| `grpc`   | `github.com/ssoeasy-dev/pkg/grpc`   | v1.0.2           | Настройка gRPC-сервера с интерцепторами и клиент      |
 | `rmq`    | `github.com/ssoeasy-dev/pkg/rmq`    | v1.0.4           | RabbitMQ клиент и consumer с retry/DLQ логикой        |
 | `s3`     | `github.com/ssoeasy-dev/pkg/s3`     | v1.0.3           | Generic S3 клиент (AWS, Tinkoff, Yandex, MinIO)       |
-| `errors` | `github.com/ssoeasy-dev/pkg/errors` | v1.0.0           | Кастомная обработка ошибок с Kind                     |
+| `errors/v2` | `github.com/ssoeasy-dev/pkg/errors/v2` | v2.0.0        | Кастомная обработка ошибок с Kind                     |
+| `http`   | `github.com/ssoeasy-dev/pkg/http`   | v0.2.0           | Общий HTTP-кит (ошибки, middleware, статика, CSRF)    |
 
 ## Структура репозитория
 
@@ -24,6 +25,11 @@ pkg/
 ├── logger/
 │   └── go.mod
 ├── grpc/
+│   ├── server.go        # gRPC-сервер и интерцепторы
+│   ├── client.go        # gRPC-клиент: Dial, metadata, таймауты
+│   ├── metadata.go      # x-client-id / x-user-id / x-service-id
+│   └── go.mod
+├── http/
 │   └── go.mod
 ├── rmq/
 │   ├── client.go        # RabbitMQ клиент
@@ -46,11 +52,12 @@ pkg/
 
 ```bash
 go get github.com/ssoeasy-dev/pkg/db@latest
-go get github.com/ssoeasy-dev/pkg/logger@latest
+go get github.com/ssoeasy-dev/pkg/logger/v2@latest
 go get github.com/ssoeasy-dev/pkg/grpc@latest
 go get github.com/ssoeasy-dev/pkg/rmq@latest
 go get github.com/ssoeasy-dev/pkg/s3@latest
-go get github.com/ssoeasy-dev/pkg/errors@latest
+go get github.com/ssoeasy-dev/pkg/errors/v2@latest
+go get github.com/ssoeasy-dev/pkg/http@latest
 ```
 
 Или конкретную версию:

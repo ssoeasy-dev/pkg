@@ -81,12 +81,15 @@ ctx = pkggrpc.WithServiceID(ctx, serviceID) // pkggrpc.ServiceIDFromContext(ctx)
 
 ## Identity-интерцептор
 
-`IdentityInterceptor(opts)` (unary) и `StreamIdentityInterceptor(opts)`
-(stream) читают входящие gRPC metadata `x-client-id`, `x-user-id`,
-`x-service-id` и кладут значения в контекст через `WithClientID`,
-`WithUserID` и `WithServiceID` — те же ключи, что читают
-`ClientIDFromContext` / `UserIDFromContext` / `ServiceIDFromContext` и
-`metadataPairs`. Ошибка возвращается до вызова хендлера.
+`IdentityInterceptor(opts, options...)` (unary) и
+`StreamIdentityInterceptor(opts, options...)` (stream) читают входящие gRPC
+metadata `x-client-id`, `x-user-id`, `x-service-id` и кладут значения в
+контекст через `WithClientID`, `WithUserID` и `WithServiceID` — те же ключи,
+что читают `ClientIDFromContext` / `UserIDFromContext` /
+`ServiceIDFromContext` и `metadataPairs`. Ошибка возвращается до вызова
+хендлера. Функциональные опции `WithPublicService` / `WithPublicMethod`
+исключают выбранные сервисы и методы из проверки обязательности `Require*`
+(см. «Публичные сервисы и методы»).
 
 ```go
 srv := pkggrpc.NewServer(":50052", log, &pkggrpc.Interceptors{
@@ -135,6 +138,59 @@ type pkggrpc.IdentityOptions struct {
 ```
 
 Нулевое значение `IdentityOptions{}` — все заголовки необязательны.
+
+### Публичные сервисы и методы
+
+По умолчанию требования `RequireClientID` / `RequireUserID` /
+`RequireServiceID` применяются ко всем методам. Чтобы пропустить проверку
+обязательности для публичных RPC (например, публичных методов заказа или
+health-check), передайте функциональные опции:
+
+```go
+pkggrpc.IdentityInterceptor(
+    pkggrpc.IdentityOptions{RequireClientID: true, RequireServiceID: true},
+    pkggrpc.WithPublicService("orders.v1.PublicFormService"),
+    pkggrpc.WithPublicService("grpc.health.v1.Health"),
+    // точечно один метод; можно передавать pb.Service_Method_FullMethodName:
+    // pkggrpc.WithPublicMethod("/orders.v1.PublicFormService/GetByToken"),
+)
+```
+
+Те же опции принимает `StreamIdentityInterceptor`:
+
+```go
+pkggrpc.StreamIdentityInterceptor(
+    pkggrpc.IdentityOptions{RequireClientID: true, RequireServiceID: true},
+    pkggrpc.WithPublicService("orders.v1.PublicFormService"),
+)
+```
+
+```go
+type pkggrpc.IdentityOption func(*identityConfig) // приватный тип конфигурации
+
+func pkggrpc.WithPublicService(service string) pkggrpc.IdentityOption
+func pkggrpc.WithPublicMethod(method string) pkggrpc.IdentityOption
+```
+
+- `WithPublicService(service)` — весь gRPC-сервис: `service` — имя сервиса
+  (`orders.v1.PublicFormService`, можно с ведущим `/`); матчится
+  `FullMethod` с префиксом `/<service>/`. Health-check сервис не захардкожен —
+  передайте `WithPublicService("grpc.health.v1.Health")` явно.
+- `WithPublicMethod(method)` — точечно один RPC: полный путь
+  `/orders.v1.PublicFormService/GetByToken`; ведущий `/` нормализуется
+  (можно передать без него, а также сгенерированную константу
+  `*_FullMethodName`). Совпадение с `FullMethod` точное.
+- Ведущие/завершающие слэши нормализуются; пустая строка (или `/`) —
+  опция игнорируется, паники нет. Можно передавать несколько опций.
+- **Семантика public:** требования `Require*` не действуют — отсутствие
+  заголовков не ошибка и хендлер вызывается с пустой identity в контексте.
+  Однако **присутствующие metadata продолжают валидироваться и класться в
+  контекст как обычно**: невалидный присутствующий `x-client-id` /
+  `x-service-id` → `codes.Unauthenticated`; отсутствующий необязательный
+  заголовок не затирает значение, уже имеющееся в контексте.
+- Для непубличных методов ошибки прежние: отсутствие обязательного →
+  `<header> is required`; невалидный UUID/nil → `invalid <header>: ...`.
+- Публичность применяется одинаково к unary и stream методам.
 
 ### Поведение
 

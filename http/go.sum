@@ -1,0 +1,6 @@
+github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
+github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
+github.com/ssoeasy-dev/pkg/errors/v2 v2.0.1 h1:VzX/oEMXWO5YKq7r+dY2tVKz4yWtD8q7wW0VIcAqA/Q=
+github.com/ssoeasy-dev/pkg/errors/v2 v2.0.1/go.mod h1:yslbGaP5g+B8tirBdsCLcpqCftZXIM/SqdOB+W5mSpg=
+github.com/ssoeasy-dev/pkg/logger/v2 v2.0.1 h1:SwXPPq6G+8qYW5KkLWXr6M+a8/JLAU284grBHUFiiVI=
+github.com/ssoeasy-dev/pkg/logger/v2 v2.0.1/go.mod h1:K1Xq/X1xiPVEb3Ia4WRsUZSkqJh7Z+elEtkhwJn3rhU=

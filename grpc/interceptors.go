@@ -282,10 +282,15 @@ func RequiredMetadataInterceptor(
 }
 
 // metadataHeader reads the first non-empty value of header from incoming metadata.
+// Returns ok=false when there is no incoming metadata or all values are empty.
 func metadataHeader(ctx context.Context, header string) (string, bool) {
-	if md, ok := metadata.FromIncomingContext(ctx); ok {
-		if values := md.Get(header); len(values) > 0 && values[0] != "" {
-			return values[0], true
+	md, ok := metadata.FromIncomingContext(ctx)
+	if !ok {
+		return "", false
+	}
+	for _, value := range md.Get(header) {
+		if value != "" {
+			return value, true
 		}
 	}
 	return "", false

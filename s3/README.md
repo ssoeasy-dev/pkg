@@ -106,6 +106,25 @@ if err != nil {
 // ссылка действительна 15 минут
 ```
 
+### Генерация предподписанной ссылки на загрузку (PresignPut)
+
+Создаёт URL для HTTP PUT‑загрузки объекта напрямую в хранилище (например, для загрузки фото с клиента).
+
+```go
+contentType := "image/jpeg"
+uploadURL, err := client.PresignPut(ctx, "photos/order-1/photo.jpg", &contentType, 15*time.Minute)
+if err != nil {
+    log.Fatal(err)
+}
+// клиент выполняет PUT на uploadURL с заголовком Content-Type: image/jpeg
+```
+
+Параметры:
+
+- `key` — ключ объекта в бакете (обязателен, пустой → `ErrInvalidArgument`);
+- `contentType` — MIME‑тип загружаемого файла (необязателен; `nil` — не задан; указатель на пустую строку → `ErrInvalidArgument`). Передаётся в `PutObjectInput.ContentType` при подписании, однако в текущей версии aws-sdk-go-v2 заголовок `Content-Type` не попадает в `X-Amz-SignedHeaders` presigned PUT, поэтому тип не фиксируется подписью и клиент при загрузке сам передаёт нужный `Content-Type`;
+- `ttl` — срок действия ссылки (`time.Duration`, должен быть `> 0`, иначе `ErrInvalidArgument`).
+
 ## Обработка ошибок
 
 Все ошибки, возвращаемые пакетом, можно анализировать с помощью errors.Is и предопределённых типов из общего пакета github.com/ssoeasy-dev/pkg/errors:

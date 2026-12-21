@@ -309,3 +309,52 @@ func TestPresign(t *testing.T) {
 		require.NoError(t, err)
 	})
 }
+
+func TestPresignPut(t *testing.T) {
+	client, cleanup := setupClient(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	t.Run("upload via presigned URL", func(t *testing.T) {
+		key := randomKey()
+		data := []byte("uploaded via presigned PUT")
+		contentType := "image/jpeg"
+
+		rawURL, err := client.PresignPut(ctx, key, &contentType, 5*time.Minute)
+		require.NoError(t, err)
+		require.NotEmpty(t, rawURL)
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodPut, rawURL, bytes.NewReader(data))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", contentType)
+
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+
+		meta, err := client.Head(ctx, key)
+		require.NoError(t, err)
+		assert.Equal(t, int64(len(data)), meta.ContentLength)
+		assert.Equal(t, contentType, meta.ContentType)
+
+		body, _, err := client.Get(ctx, key, nil)
+		require.NoError(t, err)
+		defer body.Close()
+		got, err := io.ReadAll(body)
+		require.NoError(t, err)
+		assert.Equal(t, data, got)
+	})
+
+	t.Run("invalid arguments", func(t *testing.T) {
+		empty := ""
+		_, err := client.PresignPut(ctx, "", nil, 5*time.Minute)
+		assert.True(t, errors.Is(err, errors.ErrInvalidArgument))
+
+		_, err = client.PresignPut(ctx, "key", nil, 0)
+		assert.True(t, errors.Is(err, errors.ErrInvalidArgument))
+
+		_, err = client.PresignPut(ctx, "key", &empty, 5*time.Minute)
+		assert.True(t, errors.Is(err, errors.ErrInvalidArgument))
+	})
+}
